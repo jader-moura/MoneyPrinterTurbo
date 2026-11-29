@@ -352,6 +352,45 @@ def test_pictures_still_being_drawn_hold_the_batch_back(studio, monkeypatch):
         scene_video.start(studio.task_id)
 
 
+def test_animate_all_asked_while_pictures_are_drawn_waits_for_them(studio, monkeypatch):
+    drawing = {"busy": True}
+    monkeypatch.setattr(scene_regen_queue, "snapshot",
+                        lambda task_id="": {"busy": drawing["busy"], "jobs": []})
+    monkeypatch.setattr(scene_video, "AFTER_PICTURES_POLL", 0.05)
+
+    asked = scene_video.start(studio.task_id, everything=True)
+    # Not refused, and nothing started or marked yet.
+    assert asked["after_pictures"] == [studio.task_id]
+    assert not scene_video.running()
+    assert not any("animate" in scene for scene in scenes_of(studio.task_id))
+    # Asking twice is the same as asking once.
+    scene_video.start(studio.task_id, everything=True)
+    assert scene_video.snapshot()["after_pictures"] == [studio.task_id]
+
+    # The last picture is drawn: the batch starts by itself.
+    studio.gate.write_text("open")
+    drawing["busy"] = False
+    wait_until(
+        lambda: all("video" in scene for scene in scenes_of(studio.task_id)),
+        what="every picture to become a video scene")
+    assert scene_video.snapshot()["after_pictures"] == []
+
+
+def test_waiting_for_the_pictures_can_be_cancelled(studio, monkeypatch):
+    drawing = {"busy": True}
+    monkeypatch.setattr(scene_regen_queue, "snapshot",
+                        lambda task_id="": {"busy": drawing["busy"], "jobs": []})
+    monkeypatch.setattr(scene_video, "AFTER_PICTURES_POLL", 0.05)
+
+    scene_video.start(studio.task_id, everything=True)
+    assert scene_video.forget(studio.task_id)["after_pictures"] == []
+    drawing["busy"] = False
+    time.sleep(0.4)
+    assert not scene_video.running()
+    assert not any("animate" in scene or "video" in scene
+                   for scene in scenes_of(studio.task_id))
+
+
 def test_the_record_does_not_outlive_the_clip_it_describes(studio):
     scene_video.mark(studio.task_id, 0, "image")
     run_to_the_end(studio.task_id)

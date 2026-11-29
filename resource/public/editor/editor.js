@@ -7716,6 +7716,43 @@ function videoEnded(video = state.video || {}) {
   return (video.ended || []).find((one) => one.task_id === state.taskId) || null;
 }
 
+/** "Animate all pictures" was asked for while pictures were being drawn, and
+    is waiting for the last of them. */
+function videoAfterPictures(video = state.video || {}) {
+  return (video.after_pictures || []).includes(state.taskId);
+}
+
+/** Watch for the moment the pictures are done and the batch starts. */
+async function watchAfterPictures() {
+  if (state.afterPicturesWatching) return;
+  state.afterPicturesWatching = true;
+  const taskId = state.taskId;
+  try {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (state.taskId !== taskId) break;
+      const video = await fetchVideo();
+      drawVideoButton();
+      if (videoAfterPictures(video)) continue;
+      const failed = (video.after_pictures_failed || {})[taskId];
+      if (failed) {
+        say(`The pictures are drawn, but animating them could not start: ${failed}`,
+          "error");
+        try {
+          await call("DELETE", `/tasks/${encodeURIComponent(taskId)}/video-scenes`);
+        } catch { /* nothing to forget */ }
+      } else if ((video.running && video.task_id === taskId) || videoQueued(video)) {
+        try { await refresh(); } catch { /* the batch window shows it anyway */ }
+        state.videoHidden = false;
+        watchVideoBatch();
+      }
+      break;
+    }
+  } finally {
+    state.afterPicturesWatching = false;
+  }
+}
+
 /** Another video's batch is running, not this one's. */
 function videoElsewhere(video = state.video || {}) {
   return !!video.running && video.task_id !== state.taskId;
@@ -7775,11 +7812,45 @@ function drawVideoButton() {
 
   ui.animateAll.hidden = EMBEDDED || !state.taskId || !(state.scenes || []).length
     || video.available === false;
-  ui.animateAll.disabled = ui.videoScenes.disabled;
+  // Asked for while pictures were being drawn: it is waiting for them. The
+  // button says so, and a click takes it back.
+  if (videoAfterPictures(video)) {
+    ui.animateAll.disabled = false;
+    ui.animateAll.textContent = "Animating all when the pictures are drawn…";
+    ui.animateAll.title = "Every still picture of this video is turned into a "
+      + "moving clip as soon as the last picture is drawn. Click to cancel that.";
+    return;
+  }
+  ui.animateAll.textContent = "Animate all pictures…";
+  // While pictures are drawn it can be asked for all the same: nothing starts
+  // until the last picture is done.
+  ui.animateAll.disabled = state.taskBusy;
   ui.animateAll.title = state.queue.busy
-    ? ui.videoScenes.title
+    ? "Pictures are still being drawn. Click to have every still picture "
+      + "turned into a moving clip as soon as the last one is drawn."
     : "Turn every still picture of this video into a moving clip, in one go. "
       + "It asks first and says how long it takes.";
+}
+
+/** "Animate all" clicked while pictures are being drawn. One click and no
+    question: nothing starts now, so there is nothing to confirm — the server
+    remembers it and starts when the last picture is done. The same button
+    takes it back. */
+async function animateAfterPictures() {
+  state.videoEverything = true;
+  state.video = await call(
+    "POST", `/tasks/${encodeURIComponent(state.taskId)}/video-scenes?everything=true`);
+  drawVideoButton();
+  if (videoAfterPictures()) {
+    say("Every picture of this video is animated as soon as the last one is "
+      + "drawn. Nothing else to do; click the button again to cancel.");
+    watchAfterPictures();
+    return;
+  }
+  // The last picture was done in that instant: the batch has started.
+  state.videoHidden = false;
+  drawVideoBatch(state.video);
+  watchVideoBatch();
 }
 
 /** The box in a scene's panel where it is marked. Marking only saves the
@@ -8120,6 +8191,7 @@ async function watchVideoBatch() {
 async function adoptVideoBatch() {
   const video = await fetchVideo();
   drawInspector();
+  if (videoAfterPictures(video)) { drawVideoButton(); watchAfterPictures(); }
   if (video.running || videoEnded(video)
     || (video.state && video.task_id === state.taskId)) watchVideoBatch();
 }
@@ -8141,7 +8213,18 @@ ui.videoHide.addEventListener("click", () => {
 });
 ui.animateAll.addEventListener("click", async () => {
   try {
+    if (videoAfterPictures()) {
+      state.video = await call(
+        "DELETE", `/tasks/${encodeURIComponent(state.taskId)}/video-scenes`);
+      drawVideoButton();
+      say("Cancelled: the pictures are not animated when they are drawn.");
+      return;
+    }
     await savePromptEdit();
+    if (state.queue.busy) {
+      await animateAfterPictures();
+      return;
+    }
     const pictures = await call(
       "GET", `/tasks/${encodeURIComponent(state.taskId)}/video-scenes/pictures`);
     if (!pictures.scenes.length && !markedScenes().length) {
@@ -8165,6 +8248,15 @@ ui.videoStart.addEventListener("click", async () => {
     state.video = await call(
       "POST", `/tasks/${encodeURIComponent(state.taskId)}/video-scenes`
         + (state.videoEverything ? "?everything=true" : ""));
+    if (videoAfterPictures()) {
+      // Nothing started: it waits for the pictures.
+      ui.videoModal.hidden = true;
+      drawVideoButton();
+      say("Every picture is animated as soon as the last one is drawn. Click "
+        + "the button again to cancel.");
+      watchAfterPictures();
+      return;
+    }
     drawVideoBatch(state.video);
     watchVideoBatch();
   } catch (error) {

@@ -213,6 +213,12 @@ _QUEUE: list[_Batch] = []
 #: Batches that ended and were followed by another, so the editor of that
 #: video can still say how it went. Newest last.
 _ENDED: list[_Batch] = []
+# Videos whose "animate all pictures" was asked for while pictures were still
+# being drawn: it starts by itself when the last picture is done. And, for a
+# video whose turn came and could not start, why.
+_AFTER_PICTURES: dict[str, float] = {}
+_AFTER_PICTURES_FAILED: dict[str, str] = {}
+AFTER_PICTURES_POLL = 2.0
 
 
 def running() -> bool:
@@ -295,6 +301,8 @@ def snapshot() -> dict:
         payload["ended"] = [
             {**_describe(ended, now), "ended": True} for ended in _ENDED
         ]
+        payload["after_pictures"] = sorted(_AFTER_PICTURES)
+        payload["after_pictures_failed"] = dict(_AFTER_PICTURES_FAILED)
     return payload
 
 
@@ -544,6 +552,10 @@ def start(task_id: str, everything: bool = False) -> dict:
 
     While another video's batch has the card, this one is queued: it starts by
     itself when the ones ahead of it have ended.
+
+    `everything` asked for while pictures are still being drawn does not start
+    and is not refused: it is remembered, and starts by itself when the last
+    picture is done — the pictures drawn in the meantime included.
     """
     global _BATCH
     scene_editor._require_idle(task_id)
@@ -560,6 +572,9 @@ def start(task_id: str, everything: bool = False) -> dict:
     if waiting["busy"]:
         active = [job for job in waiting.get("jobs") or []
                   if job.get("state") in ("queued", "running")]
+        if everything:
+            _start_after_pictures(task_id)
+            return snapshot()
         voice_only = bool(active) and all(
             job.get("kind") == scene_regen_queue.NARRATION for job in active)
         raise scene_editor.SceneBusyError(
@@ -608,6 +623,48 @@ def start(task_id: str, everything: bool = False) -> dict:
     return snapshot()
 
 
+def _start_after_pictures(task_id: str) -> None:
+    """Remember that every picture of this video is to be animated as soon as
+    nothing is being drawn any more, and watch for that moment."""
+    task_id = str(task_id)
+    with _LOCK:
+        already = task_id in _AFTER_PICTURES
+        _AFTER_PICTURES[task_id] = time.time()
+        _AFTER_PICTURES_FAILED.pop(task_id, None)
+    if already:
+        return
+    threading.Thread(
+        target=_wait_for_pictures, args=(task_id,),
+        name="scene-video-after-pictures", daemon=True,
+    ).start()
+    logger.info(f"task {task_id}: every picture is animated once they are all drawn")
+
+
+def _wait_for_pictures(task_id: str) -> None:
+    from app.services import scene_regen_queue
+
+    while True:
+        with _LOCK:
+            if task_id not in _AFTER_PICTURES:
+                return  # the user changed their mind
+        try:
+            if not scene_regen_queue.snapshot()["busy"]:
+                break
+        except Exception as exc:  # pragma: no cover - keep waiting
+            logger.debug(f"could not read the picture queue: {exc}")
+        time.sleep(AFTER_PICTURES_POLL)
+    with _LOCK:
+        if _AFTER_PICTURES.pop(task_id, None) is None:
+            return
+    try:
+        # More may have been queued in that instant; `start` then waits again.
+        start(task_id, everything=True)
+    except Exception as exc:
+        logger.warning(f"task {task_id}: its pictures could not be animated: {exc}")
+        with _LOCK:
+            _AFTER_PICTURES_FAILED[task_id] = str(exc)
+
+
 def stop() -> dict:
     """Stop the batch. Clips already finished stay; the rest stay marked."""
     with _LOCK:
@@ -632,6 +689,9 @@ def forget(task_id: str) -> dict:
         taken = len(_QUEUE) - len(left)
         _QUEUE[:] = left
         _ENDED[:] = [ended for ended in _ENDED if ended.task_id != task_id]
+        # Waiting for its pictures to be drawn: no longer.
+        _AFTER_PICTURES.pop(task_id, None)
+        _AFTER_PICTURES_FAILED.pop(task_id, None)
     if taken:
         logger.info(f"task {task_id} left the video scene queue")
     return snapshot()
