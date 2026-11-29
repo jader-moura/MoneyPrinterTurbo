@@ -230,6 +230,22 @@ def test_every_picture_is_animated_in_one_go(studio):
     assert scene_video.pictures(studio.task_id)["scenes"] == []
 
 
+def test_animating_everything_leaves_real_photos_alone(studio):
+    """A photograph from the web used as it is, or a picture the user uploaded,
+    is a real picture chosen on purpose: "all pictures" does not pick it."""
+    scenes = scenes_of(studio.task_id)
+    scenes[0]["source"] = "local"
+    scenes[0]["reference"] = {"provider": "upload", "file": "photo.png"}
+    scene_manifest.save_scenes(studio.task_id, scenes)
+
+    assert scene_video.pictures(studio.task_id) == {
+        "scenes": [scene["index"] for scene in scenes[1:]], "skipped": [],
+    }
+    # It can still be marked by hand.
+    scene_video.mark(studio.task_id, 0, "image")
+    assert scenes_of(studio.task_id)[0]["animate"] == "image"
+
+
 def test_animating_everything_keeps_a_choice_made_by_hand(studio):
     scene_video.mark(studio.task_id, 0, "text")
     assert 0 not in scene_video.pictures(studio.task_id)["scenes"]

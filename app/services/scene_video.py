@@ -490,6 +490,11 @@ def pictures(task_id: str) -> dict:
     scene too long for a clip is left out and named, as it would be if it were
     marked by hand. Maps and scenes with nothing drawn yet are not pictures to
     animate and are passed over without a word.
+
+    So is a picture that was not drawn: a photograph from the web used as it
+    is, or a picture the user uploaded. Those are real pictures someone chose
+    on purpose, and "all pictures" must not turn them into generated motion
+    behind the user's back. They can still be marked by hand, one at a time.
     """
     params = scene_editor.load_params(task_id)
     found, skipped = [], []
@@ -499,6 +504,8 @@ def pictures(task_id: str) -> dict:
         if (scene.get("direction") or {}).get("map"):
             continue
         if not str(scene.get("material") or "").strip():
+            continue
+        if str(scene.get("source") or "") == "local":
             continue
         if not _still_of(task_id, scene):
             continue
