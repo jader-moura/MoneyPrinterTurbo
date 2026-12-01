@@ -8225,9 +8225,35 @@ ui.animateAll.addEventListener("click", async () => {
       await animateAfterPictures();
       return;
     }
-    const pictures = await call(
-      "GET", `/tasks/${encodeURIComponent(state.taskId)}/video-scenes/pictures`);
+    // Working out which pictures can be animated takes a while on a long
+    // video. The window opens at once and says so: a click that shows
+    // nothing for ten seconds looks like a click that did nothing.
+    const asked = (state.videoAsking = (state.videoAsking || 0) + 1);
+    ui.animateAll.disabled = true;
+    ui.videoModal.hidden = false;
+    ui.videoBox.classList.remove("failed");
+    ui.videoTitle.textContent = "Animate all pictures";
+    ui.videoNote.textContent = "Finding every picture of this video that can be "
+      + "animated… Nothing starts until you click Start.";
+    drawVideoList([]);
+    ui.videoProgress.hidden = true;
+    ui.videoPct.textContent = "";
+    ui.videoElapsed.textContent = "";
+    videoButtons(["Cancel"]);
+    let pictures;
+    try {
+      pictures = await call(
+        "GET", `/tasks/${encodeURIComponent(state.taskId)}/video-scenes/pictures`);
+    } catch (error) {
+      if (state.videoAsking === asked) ui.videoModal.hidden = true;
+      throw error;
+    } finally {
+      drawVideoButton();
+    }
+    // Cancelled while it was looking, or asked again: this answer is stale.
+    if (state.videoAsking !== asked || ui.videoModal.hidden) return;
     if (!pictures.scenes.length && !markedScenes().length) {
+      ui.videoModal.hidden = true;
       say((pictures.skipped || []).length
         ? "No picture can be animated: every still scene is longer than a video scene can cover."
         : "Every picture in this video is already a video scene.", "warn");
