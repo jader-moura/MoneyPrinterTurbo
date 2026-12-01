@@ -136,6 +136,21 @@ class TestReadingAPlan:
                 for scene in plan["scenes"]]
         assert sum(each) == len(whole) and each[0] > 1
 
+    def test_a_scene_may_stop_on_a_comma_inside_a_closing_quote(self):
+        # `Prairie,"` + the next scene: the quote opens the next subtitle line
+        # in the whole script, so it is not a line of its own for its scene.
+        plan = scene_plan.parse(json.dumps({"scenes": [
+            {"narration": 'Its most likely source is "Gem of the Prairie,"',
+             "prompt": "a hand on a worn paperback"},
+            {"narration": "a pulp history of Chicago.",
+             "prompt": "a print shop in 1940"},
+            {"narration": 'The headline read "A story stranger than fiction."',
+             "prompt": "a newsboy on a street corner"},
+        ]}))
+        whole = utils.split_string_by_punctuations(scene_plan.script_of(plan))
+        counts = scene_plan.cue_counts(plan["scenes"])
+        assert sum(counts) == len(whole) and counts[:2] == [1, 1]
+
     def test_the_share_drawn_from_photos_is_never_rounded_below_the_plan(self):
         stored = scene_plan.stored(scene_plan.parse(_text()))
         assert scene_plan.photo_percent(stored) == 34

@@ -556,6 +556,17 @@ def cue_counts(plan_scenes: List[dict]) -> List[int]:
     for group in sentences_of(plan_scenes):
         said = " ".join(
             str(plan_scenes[number - 1].get("narration") or "") for number in group)
+        # 停在 `,"` 上的一段：整篇里它后面是空格，那个引号跟着下一条字幕走
+        # （`" a pulp history…`），不是单独一条。只有后面换行时它才自成一条。
+        #
+        # A scene ending `Prairie,"` runs on with a space in the whole script,
+        # where the closing quote opens the next line instead of being a line
+        # of its own. Only a line break after it (see ``script_of``) leaves it
+        # alone on a line.
+        last = plan_scenes[group[-1] - 1]
+        if not ((last.get("direction") or {}).get("pause_after")
+                or utils.ends_a_sentence(last.get("narration"))):
+            said = said.rstrip(utils._LINE_CLOSERS)
         counts[group[-1] - 1] = len(utils.split_string_by_punctuations(said))
     return counts
 
