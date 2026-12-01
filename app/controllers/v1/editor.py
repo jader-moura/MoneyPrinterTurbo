@@ -247,6 +247,27 @@ def new_video_audio(request: Request, file: UploadFile = File(...)):
 
 
 @router.post(
+    "/new-video/audio/youtube",
+    summary="Use the sound of parts of a YouTube video as the recording",
+)
+def new_video_audio_from_youtube(
+    request: Request,
+    url: str = Body(..., embed=True, min_length=1, max_length=500),
+    parts: str = Body(..., embed=True, min_length=1, max_length=600),
+):
+    """``parts`` is written like ``19:36-23:20, 24:02-26:05``. Only those
+    parts are downloaded, and they are joined in the order written."""
+    request_id = base.get_task_id(request)
+    try:
+        staged = new_video.stage_sound(url, parts)
+    except new_video.NewVideoError as exc:
+        raise HttpException(
+            task_id=request_id, status_code=400, message=f"{request_id}: {exc}"
+        ) from exc
+    return utils.get_response(200, staged)
+
+
+@router.post(
     "/new-video/script",
     summary="Write the script for a new video, to read before starting it",
 )
@@ -280,7 +301,8 @@ def start_new_video(request: Request, body: NewVideoRequest):
     task_id = utils.get_uuid()
     try:
         params = new_video.build_params(choices)
-        if choices.get("voice_mode") == new_video.VOICE_UPLOAD:
+        if (choices.get("voice_mode") == new_video.VOICE_UPLOAD
+                and str(choices.get("custom_audio") or "").strip()):
             params.custom_audio_file = new_video.place_audio(
                 task_id, choices.get("custom_audio") or ""
             )

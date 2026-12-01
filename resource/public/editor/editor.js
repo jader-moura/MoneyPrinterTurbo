@@ -1695,6 +1695,7 @@ document.addEventListener("keydown", (event) => {
 const fresh = {
   form: null, values: {}, tab: "", aspectTouched: false, writing: false,
   voices: null, files: {}, sample: null, lastVoice: {}, more: {},
+  sound: { url: "", parts: "" },
 };
 const CREATING_KEY = "mpt_creating_task";
 const PHASES = {
@@ -2094,7 +2095,55 @@ function uploadControl(field, value, changed) {
     changed(current, true);
   });
   wrap.appendChild(input);
+  if (field.kind === "audio") wrap.appendChild(soundFromYouTube(changed));
   return wrap;
+}
+
+/** The recording can also be the sound of a YouTube video: a police
+    interview, an emergency call. Only the parts written are fetched, and they
+    are joined in the order written. */
+function soundFromYouTube(changed) {
+  const kept = fresh.sound;
+  const box = document.createElement("div");
+  box.className = "sound-from";
+  const lead = document.createElement("span");
+  lead.className = "hint";
+  lead.textContent = "Or take the sound of a YouTube video. Write the parts "
+    + "you want; they are joined in that order.";
+  const address = document.createElement("input");
+  address.type = "text";
+  address.placeholder = "https://www.youtube.com/watch?v=…";
+  address.value = kept.url;
+  address.addEventListener("input", () => { kept.url = address.value; });
+  const parts = document.createElement("input");
+  parts.type = "text";
+  parts.placeholder = "19:36-23:20, 24:02-26:05";
+  parts.value = kept.parts;
+  parts.addEventListener("input", () => { kept.parts = parts.value; });
+  const get = button("Get the sound", "small", async () => {
+    if (!address.value.trim() || !parts.value.trim()) {
+      newVideoProblem("Paste the video's address and write the parts to take, "
+        + "like 19:36-23:20.");
+      return;
+    }
+    get.disabled = true;
+    ui.newStatus.className = "hint pending";
+    ui.newStatus.textContent = "Getting the sound from YouTube…";
+    try {
+      const data = await call("POST", "/new-video/audio/youtube",
+        { url: address.value.trim(), parts: parts.value.trim() });
+      if (!data || !data.file) throw new Error("no sound came back");
+      fresh.files[data.file] = data.name || data.file;
+      ui.newStatus.textContent = "";
+      changed(data.file, true);
+    } catch (error) {
+      newVideoProblem(String(error.message || error));
+      get.disabled = false;
+    }
+  });
+  get.type = "button";
+  box.append(lead, address, parts, get);
+  return box;
 }
 
 async function openNewVideo() {

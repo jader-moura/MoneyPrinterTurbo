@@ -1,6 +1,6 @@
 ---
 name: scene-plan
-description: Write a scene plan for a MoneyPrinterTurbo video - the narration divided into scenes, one image prompt per scene, which scenes are drawn from a real photo (image-to-image) instead of from text, and the direction of the edit (title, title cards, pauses, impacts, music dropouts, ambience, locator maps) - and export it as a JSON file to paste into the editor's new-video form. Also add or change the direction of a video that already exists, without re-recording it. Use when asked to plan, storyboard, direct or divide a video into scenes, to turn a topic or a finished script into a scene plan, or to add a title, cards, impacts, pauses, silence, ambience or a map to an existing video.
+description: Write a scene plan for a MoneyPrinterTurbo video - the narration divided into scenes, one image prompt per scene, which scenes are drawn from a real photo (image-to-image) instead of from text, and the direction of the edit (title, title cards, pauses, impacts, music dropouts, ambience, locator maps) - and export it as a JSON file to paste into the editor's new-video form. Also plan a narrated video that plays real sound from a YouTube video at some moments (a confession, an emergency call), or a video made entirely over such a recording, where the pictures show what is being said. Also add or change the direction of a video that already exists, without re-recording it. Use when asked to plan, storyboard, direct or divide a video into scenes, to turn a topic or a finished script into a scene plan, or to add a title, cards, impacts, pauses, silence, ambience or a map to an existing video.
 ---
 
 # Scene plan
@@ -80,6 +80,11 @@ red keeps its colour, teal shadows, glow, grain: thrillers and true crime),
 ```json
 { "subject": "The Green River Killer", "look": "cinematic", "scenes": [ ... ] }
 ```
+
+**Real sound from a video.** When the user gives a YouTube address and wants
+the real sound heard at some moments, add `"recording": {"url": ...}` next to
+`"subject"` and `"recording": "19:36.5-19:48"` on the scenes that play it; see
+"A narrated video with the recording inside it" below.
 
 ## Dividing the narration
 
@@ -411,6 +416,160 @@ Then tell the user:
   final sound balance are only in the rendered video.
 
 Do not start the video yourself, and do not call the app's API.
+
+## A video over a real recording
+
+Some videos have no narrator: the sound is a recording that already exists (a
+police interview, an emergency call, a court hearing) and the pictures show
+what the person is describing. The plan is the same file; what changes is where
+the words come from. You do not write them, you write down what is said.
+
+1. **Find the parts.** The user gives a YouTube address and says roughly which
+   part they want ("where he describes what he did"). Read the video's own
+   captions to find it; nothing is downloaded but the captions:
+
+   ```
+   .venv/Scripts/python.exe -m app.services.recording <YouTube address> --captions
+   .venv/Scripts/python.exe -m app.services.recording <YouTube address> --captions hammer kitchen
+   ```
+
+   Each line is a time in the video and what is said from there; `>>` marks a
+   change of speaker. With words after `--captions`, only the lines holding
+   one of them are printed, which is the quick way to find a moment in an
+   hour-long video and to get the exact time a sentence starts. Take only
+   stretches where the recording itself is heard: a channel that publishes
+   such a video adds its own narrator and music between the excerpts, and
+   those are the channel's work, not the recording. Leave them out, and any
+   digression, by naming several parts; they are joined in the order written.
+   Start each part about half a second before its first word and end it
+   before the next speaker's; times take decimals (`18:55.6`).
+
+2. **Get the sound and hear it.**
+
+   ```
+   .venv/Scripts/python.exe -m app.services.recording <YouTube address> "18:55.6-23:09, 23:42.4-24:05.2"
+   ```
+
+   It saves the sound as one mp3 under `storage/recordings/` and prints what
+   is heard in it, a breath at a time, each with its time **in the recording**
+   (not in the YouTube video). It takes about as long as half the recording.
+   Read the first and last lines and the lines around each join: if a part
+   starts or ends in the middle of a sentence, or catches the channel's
+   narrator, move its times and run it again; expect to do that once or
+   twice. At most 30 minutes together. Delete the trial files from
+   `storage/recordings/` once the parts are right.
+
+3. **Write the narration from what was heard.** Every scene's `narration` is
+   words from the recording, in the order they are said, both voices (the
+   detective's questions and the answers). Work from both listings: the
+   captions and what the command heard each get some words wrong, and usually
+   not the same ones. The rules that change:
+   - A channel often mutes a word (the verb in "and then I ... him too").
+     Write only what can be heard, and tell the user where; do not fill it in.
+   - Never add a word nobody says, and never reorder: the narration is shown
+     as the subtitles, and each scene is put on screen by finding its words in
+     the recording.
+   - You may correct what the listing misheard (a name, a mumbled word) and
+     leave out fillers ("um", a repeated "okay"). A scene needs most of its
+     words to be found, not all of them.
+   - Punctuate it as speech: a full stop where a speaker stops. Short answers
+     ("A hammer." "Yes.") are their own sentences but rarely their own scenes;
+     keep question and answer in one scene unless the picture should change.
+   - Leave numbers as they are said; nothing is being read aloud by a voice.
+4. **Prompts show what is described, not the room it is said in.** The viewer
+   hears an interview and sees the event: the house, the street, the people,
+   the hours passing. Cut to the interview room now and then (two people at a
+   table, described in full each time) on questions and on lines that describe
+   nothing. The respect rule holds exactly as before: no act of violence, no
+   wounds, no bodies. When the line is the act itself, show the moment before
+   it, the object, the room afterwards, or the speaker's face as he says it.
+5. **Direction.** Cards, stats, impacts, `"music": "off"`, ambience, maps and
+   the timeline work as usual. Leave out `pause_after`: there is no narrator to
+   pause (a pause can be spliced in afterwards with a direction file). A
+   recording like this is usually best with no music under most of it; say so
+   to the user rather than marking every scene.
+6. **Check it against the recording**, after the usual checker:
+
+   ```
+   .venv/Scripts/python.exe -m app.services.recording storage/recordings/<file>.mp3 --plan storage/scene_plans/<short-slug>.json
+   ```
+
+   Each line is a scene, when it comes on screen, and for how long. Divide a
+   scene marked long; join one marked very short to its neighbour. The last
+   line says what share of the plan's words were found in the recording: under
+   about 85%, look for the scenes whose times look wrong and fix their words.
+   The plan checker's estimated length is for a narrator; ignore it here.
+7. **Say in the plan which recording it is.** At the top of the file, beside
+   `subject`:
+
+   ```json
+   "recording": {"url": "<YouTube address>", "parts": "18:55.6-23:09, 23:42.4-24:05.2"}
+   ```
+
+   with exactly the parts the narration was written from. The app fetches
+   that sound itself when the video is made and uses it in place of a
+   narrator; the user uploads nothing and chooses nothing under Voice.
+
+Tell the user, in addition to the usual:
+
+- the plan names its recording, so nothing is chosen under **Voice**;
+- the app listens to the recording to time the plan against it, which adds a
+  minute or two before the scenes appear;
+- which parts of the video you took and what you left out, and that the
+  channel's own narration and music are not in it.
+
+### A narrated video with the recording inside it
+
+More often the video has a narrator, and the real sound is played at a few
+moments: the confession, the emergency call, the verdict being read. It is an
+ordinary narrated plan, written as every section above says, with two
+additions.
+
+At the top, the video the sound comes from (no `parts` here):
+
+```json
+"recording": {"url": "<YouTube address>"}
+```
+
+and, on each scene that should be **heard from the video instead of read by
+the narrator**, the part to play:
+
+```json
+{ "narration": "What did you use? A hammer.",
+  "prompt": "...",
+  "recording": "19:36.5-19:48" }
+```
+
+- The scene's `narration` is what is said in that part, word for word, by the
+  rules of step 3 above. It is shown as the subtitle, and it is how the
+  picture is put on screen at the right moment. It is not read aloud.
+- An excerpt longer than one picture should hold (about 8 seconds) is several
+  scenes in a row, **each with the same `recording` value**; they are played
+  as one piece and each picture comes on as its words are said. Two different
+  values in a row are two pieces.
+- An excerpt starts where the narrator has finished a sentence, and ends on a
+  sentence of its own. No `pause_after` on a scene that plays the recording
+  (put one on the narrated scene before it if the moment needs air; the app
+  already leaves a breath on each side).
+- Lead into it in the narration ("This is what he told them.") so the change
+  of voice is expected, and keep excerpts short and few: the strongest one or
+  two moments, 10 to 40 seconds each. Marking them `"music": "off"` usually
+  suits them.
+- A scene can name another video with
+  `"recording": {"url": "...", "parts": "..."}`.
+- Find the parts and write down the words with steps 1 to 3. Without those
+  commands (writing the plan somewhere the app is not installed), take the
+  words and the times from the video's own captions, and tell the user the
+  times are from the captions and may be a second off. If you cannot read
+  what is said at all, leave the recording out and say so: an excerpt whose
+  `narration` is your own sentence gives a subtitle nobody says.
+
+What happens in the app: the voice reads the narrated scenes, the excerpts
+are fetched from YouTube, and they are joined in the plan's order at the same
+loudness. Because part of the sound is not the voice's, the whole narration is
+timed by listening to it (a minute or two more), and one line cannot be
+re-recorded on its own afterwards. Tell the user which moments play the real
+sound and how long they are.
 
 ## Directing a video that already exists
 

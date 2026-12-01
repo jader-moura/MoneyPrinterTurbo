@@ -74,7 +74,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 from app.services import locator_map
 from app.utils import utils
@@ -404,6 +404,7 @@ def parse(text: str) -> dict:
             f"the scene plan has {len(listed)} scenes; the most is {MAX_SCENES}"
         )
 
+    default_url, whole = _top_recording(data)
     scenes: List[dict] = []
     for number, entry in enumerate(listed, start=1):
         if not isinstance(entry, dict):
@@ -461,7 +462,9 @@ def parse(text: str) -> dict:
                 "or the other"
             )
         scenes.append({"narration": narration, "prompt": prompt, "photo": photo,
-                       "direction": direction})
+                       "direction": direction,
+                       "recording": whole or _recording_of(
+                           entry.get("recording"), f"scene {number}", default_url)})
     _title(data, scenes)
 
     # 一句话可以配几张图：前一段不停在标点上，就是这句话还没念完，下一段接着
@@ -493,8 +496,119 @@ def parse(text: str) -> dict:
             f"{sum(cue_counts(scenes))}. End each sentence with a full stop, "
             "question mark or exclamation mark"
         )
+    _check_recordings(scenes)
     return {"subject": _words(data.get("subject")), "scenes": scenes,
             "look": look(data)}
+
+
+def _recording_of(raw: Any, where: str, default_url: str = "") -> Optional[dict]:
+    """``{"url", "parts"}`` out of what a plan wrote: the object, or just the
+    parts when the plan gave the address once at the top."""
+    if raw in (None, "", False):
+        return None
+    if isinstance(raw, (str, list)):
+        raw = {"parts": raw}
+    if not isinstance(raw, dict):
+        raise ScenePlanError(
+            f'{where}: "recording" is the parts to play ("18:55-19:40"), or '
+            '{"url": the YouTube address, "parts": "18:55-19:40"}'
+        )
+    unknown = sorted(set(raw) - {"url", "parts"})
+    if unknown:
+        raise ScenePlanError(
+            f'{where}: "recording" has "url" and "parts", not {unknown[0]!r}'
+        )
+    from app.services import footage
+
+    url = _words(raw.get("url")) or default_url
+    parts = raw.get("parts")
+    if isinstance(parts, list):
+        parts = ", ".join(str(part) for part in parts)
+    parts = _words(parts)
+    if not url:
+        raise ScenePlanError(
+            f'{where}: "recording" does not say which video; give its "url", '
+            'here or once at the top of the plan: "recording": {"url": ...}'
+        )
+    try:
+        footage.video_id(url)
+        footage.sound_parts(parts)
+    except footage.FootageError as exc:
+        raise ScenePlanError(f'{where}: "recording": {exc}') from None
+    return {"url": url, "parts": parts}
+
+
+def _top_recording(data: dict) -> Tuple[str, Optional[dict]]:
+    """``(the address scenes may leave out, the recording of every scene)``.
+
+    At the top of a plan ``"recording": {"url"}`` only names the video its
+    scenes take their parts from; with ``"parts"`` as well, the whole plan is
+    laid over those parts and nothing is narrated.
+    """
+    raw = data.get("recording")
+    if raw in (None, "", False):
+        return "", None
+    if isinstance(raw, str):
+        raw = {"url": raw}
+    if isinstance(raw, dict) and set(raw) == {"url"}:
+        from app.services import footage
+
+        url = _words(raw.get("url"))
+        try:
+            footage.video_id(url)
+        except footage.FootageError as exc:
+            raise ScenePlanError(f'"recording": {exc}') from None
+        return url, None
+    whole = _recording_of(raw, "the plan")
+    return whole["url"], whole
+
+
+def _check_recordings(scenes: List[dict]) -> None:
+    """A stretch of scenes with the same recording is heard as one piece
+    between two pieces of narration, so it starts and ends with a sentence."""
+    for number, scene in enumerate(scenes, start=1):
+        mine = scene.get("recording")
+        before = scenes[number - 2] if number > 1 else None
+        after = scenes[number] if number < len(scenes) else None
+        if mine and scene["direction"].get("pause_after"):
+            raise ScenePlanError(
+                f"scene {number} plays the recording, which has its own "
+                "pauses; remove its pause_after (a pause can go on the "
+                "narrated scene before it)"
+            )
+        if before is not None and before.get("recording") != mine \
+                and not utils.ends_a_sentence(before["narration"]):
+            raise ScenePlanError(
+                f"scene {number - 1} stops mid-sentence where the sound changes "
+                "between the narrator and the recording; end it with a full "
+                "stop, question mark or exclamation mark"
+            )
+        if mine and after is not None and after.get("recording") != mine \
+                and not utils.ends_a_sentence(scene["narration"]):
+            raise ScenePlanError(
+                f"scene {number} stops mid-sentence where the recording ends; "
+                "end it with a full stop, question mark or exclamation mark"
+            )
+
+
+def recorded(plan_scenes: Any) -> List[int]:
+    """The scenes whose words are heard from a recording, not narrated."""
+    return [at for at, scene in enumerate(plan_scenes or [], start=1)
+            if isinstance(scene, dict) and scene.get("recording")]
+
+
+def pieces_of(plan_scenes: List[dict]) -> List[Tuple[Optional[dict], List[dict]]]:
+    """The plan as the pieces its sound is made of, in order:
+    ``[(None, scenes the narrator reads), ({"url", "parts"}, scenes heard
+    from that recording), ...]``."""
+    pieces: List[Tuple[Optional[dict], List[dict]]] = []
+    for scene in plan_scenes:
+        mine = scene.get("recording") or None
+        if pieces and pieces[-1][0] == mine:
+            pieces[-1][1].append(scene)
+        else:
+            pieces.append((mine, [scene]))
+    return pieces
 
 
 def script_of(plan: dict) -> str:
@@ -582,6 +696,8 @@ def stored(plan: dict) -> List[dict]:
         one = {"narration": scene["narration"], "photo": scene["photo"]}
         if scene.get("direction"):
             one["direction"] = dict(scene["direction"])
+        if scene.get("recording"):
+            one["recording"] = dict(scene["recording"])
         kept.append(one)
     return kept
 
@@ -893,6 +1009,12 @@ def report(plan: dict) -> str:
     ]
     if plan.get("look"):
         lines.append(f"look: {plan['look']} (the plan chooses the Finish)")
+    heard = recorded(scenes)
+    if heard:
+        lines.append(
+            (f"all {len(scenes)} scenes play" if len(heard) == len(scenes)
+             else f"scenes {_runs(heard)} play") + " a recording fetched from "
+            "YouTube instead of the narrator; their length above is a guess")
     held = [f"{at} ({length:.0f}s)" for at, length in enumerate(seconds, start=1)
             if length > 9.0]
     if held:

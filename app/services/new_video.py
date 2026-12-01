@@ -812,6 +812,7 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
         params["video_terms"] = terms
 
     plan_text = str(chosen.get("scene_plan") or "").strip()
+    heard = everything_heard = False
     if plan_text:
         # 分镜自己带着旁白、每段的提示词、哪几段照着照片画：这三样都照它来，
         # 不再问模型。
@@ -838,10 +839,17 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
             # The plan was written for a look: it decides, not the form.
             params["finish_look"] = plan["look"]
         params["photo_scene_percent"] = scene_plan.photo_percent(params["scene_plan"])
+        played = scene_plan.recorded(plan["scenes"])
+        heard = bool(played)
+        everything_heard = len(played) == len(plan["scenes"])
 
     mode = str(chosen.get("voice_mode") or _saved_voice_mode(ui)).strip()
     if mode not in (VOICE_TTS, VOICE_UPLOAD, VOICE_NONE):
         raise NewVideoError(f"unknown kind of narration {mode!r}")
+    if heard and mode == VOICE_UPLOAD and not str(chosen.get("custom_audio") or "").strip():
+        # The plan fetches its own recordings; "Use my recording" left on in
+        # the form with nothing uploaded is not a reason to refuse it.
+        mode = VOICE_TTS
     if mode == VOICE_NONE:
         params["voice_name"] = voice.NO_VOICE_NAME
         params["voice_volume"] = 1.0
@@ -855,7 +863,7 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
         not str(params.get("voice_name") or "").strip()
         or voice.is_no_voice(str(params.get("voice_name")))
     ):
-        if mode == VOICE_TTS:
+        if mode == VOICE_TTS and not everything_heard:
             raise NewVideoError("choose a voice first")
         params.pop("voice_name", None)
 
@@ -1010,6 +1018,33 @@ def stage_audio(filename: str, source: BinaryIO) -> str:
             pass
         raise
     return token
+
+
+def stage_sound(address: Any, parts: Any) -> dict:
+    """The sound of some parts of a YouTube video as the recording: fetched,
+    joined in the order written, and set aside like an uploaded file.
+
+    For a video made over somebody else's words — a police interview, an
+    emergency call — where the script is what is said in it.
+    """
+    from app.services import footage
+
+    try:
+        video = footage.video_id(address)
+        chosen = footage.sound_parts(parts)
+        fetched = footage.fetch_sound(address, chosen, _audio_staging_dir())
+    except footage.FootageError as exc:
+        raise NewVideoError(str(exc)) from None
+    token = f"{uuid.uuid4().hex}.mp3"
+    os.replace(fetched, os.path.join(_audio_staging_dir(), token))
+    seconds = sum(finish - begin for begin, finish in chosen)
+    first = f"{footage.clock(chosen[0][0])}–{footage.clock(chosen[0][1])}"
+    more = f" and {len(chosen) - 1} more" if len(chosen) > 1 else ""
+    return {
+        "file": token,
+        "name": f"YouTube {video}, {first}{more} ({footage.clock(seconds)})",
+        "seconds": round(seconds, 3),
+    }
 
 
 def staged_audio(token: str) -> str:

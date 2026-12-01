@@ -1,4 +1,5 @@
-"""A few seconds of a YouTube video, as a silent clip for a scene.
+"""A few seconds of a YouTube video, as a silent clip for a scene — or the
+sound of some parts of it, as the recording a video is made over.
 
 The user watches the video in their own browser, says where the part they want
 starts and ends ("2:34" to "2:38"), and this module fetches only that part:
@@ -125,7 +126,7 @@ def _proxy() -> Optional[str]:
 
 
 def _download(address: str, begin: float, finish: float, folder: str,
-              ffmpeg: str) -> str:
+              ffmpeg: str, sound: bool = False) -> str:
     try:
         from yt_dlp import YoutubeDL
         from yt_dlp.utils import download_range_func
@@ -133,14 +134,16 @@ def _download(address: str, begin: float, finish: float, folder: str,
         raise FootageError(INSTALL_HINT) from None
 
     options = {
-        # Picture only: the finished video never uses the clip's sound.
-        "format": (
+        # Picture only: the finished video never uses the clip's sound. The
+        # sound is fetched on its own (``fetch_sound``), as a recording.
+        "format": "ba/b" if sound else (
             f"bv*[height<={MAX_HEIGHT}][vcodec^=avc1]/bv*[height<={MAX_HEIGHT}]/"
             f"b[height<={MAX_HEIGHT}]/b"
         ),
         "download_ranges": download_range_func(None, [(begin, finish)]),
         # Cut where the user said, not at the nearest keyframe before it —
-        # that can be seconds earlier.
+        # that can be seconds earlier. The sound needs it as much: without
+        # it a part of the sound started up to seven seconds early.
         "force_keyframes_at_cuts": True,
         "outtmpl": os.path.join(folder, "part.%(ext)s"),
         "noplaylist": True,
@@ -213,6 +216,184 @@ def fetch(address: Any, start: Any, end: Any, folder: str) -> str:
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return target
+
+
+# ---- the sound of a video, as a recording to make a video over
+
+MAX_SOUND_SECONDS = 30 * 60.0
+MAX_SOUND_PARTS = 20
+_BETWEEN_PARTS = re.compile(r"[,;\n]+")
+_START_TO_END = re.compile(r"\s*(?:-|–|—|\bto\b)\s*")
+# Each part fades in and out for this long, so a join does not click.
+_JOIN_FADE = 0.03
+
+
+def sound_parts(parts: Any) -> "list[tuple[float, float]]":
+    """``"19:36-23:20, 24:02-26:05"`` as the parts it names, in the order
+    written. They are joined in that order, so a later part of the video may
+    come first."""
+    if isinstance(parts, str):
+        written = [piece.strip() for piece in _BETWEEN_PARTS.split(parts)]
+        pairs = []
+        for piece in written:
+            if not piece:
+                continue
+            ends = _START_TO_END.split(piece)
+            if len(ends) != 2:
+                raise FootageError(
+                    f"{piece!r} is not a part of the video; write each part "
+                    "like 19:36-23:20, with a comma between parts"
+                )
+            pairs.append(ends)
+    else:
+        pairs = [list(pair) for pair in (parts or [])]
+    if not pairs:
+        raise FootageError(
+            "say which part of the video to take, like 19:36-23:20")
+    if len(pairs) > MAX_SOUND_PARTS:
+        raise FootageError(
+            f"at most {MAX_SOUND_PARTS} parts can be joined into one recording")
+    chosen = []
+    for pair in pairs:
+        if len(pair) != 2:
+            raise FootageError("each part needs a start time and an end time")
+        begin = seconds_of(pair[0], "start time")
+        finish = seconds_of(pair[1], "end time")
+        if finish - begin < MIN_SECONDS:
+            raise FootageError(
+                f"the part {pair[0]}-{pair[1]} ends before it starts, or is "
+                "too short to use")
+        chosen.append((begin, finish))
+    total = sum(finish - begin for begin, finish in chosen)
+    if total > MAX_SOUND_SECONDS:
+        raise FootageError(
+            f"those parts are {total / 60:.0f} minutes together; at most "
+            f"{MAX_SOUND_SECONDS / 60:.0f} minutes can be taken")
+    return chosen
+
+
+def clock(seconds: float) -> str:
+    """``154`` as ``2:34``."""
+    whole = int(round(float(seconds)))
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def _join_sound(sources: "list[tuple[str, float]]", target: str, ffmpeg: str) -> None:
+    """The parts one after another as one mp3, each cut to its exact length."""
+    command = [ffmpeg, "-y", "-loglevel", "error"]
+    chain = []
+    for position, (source, length) in enumerate(sources):
+        command += ["-i", source]
+        fade_out = max(0.0, length - _JOIN_FADE)
+        chain.append(
+            f"[{position}:a]atrim=0:{length:.3f},asetpts=N/SR/TB,"
+            "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"afade=t=in:d={_JOIN_FADE},"
+            f"afade=t=out:st={fade_out:.3f}:d={_JOIN_FADE}[a{position}]"
+        )
+    joined = "".join(f"[a{position}]" for position in range(len(sources)))
+    chain.append(f"{joined}concat=n={len(sources)}:v=0:a=1[out]")
+    command += [
+        "-filter_complex", ";".join(chain), "-map", "[out]",
+        "-c:a", "libmp3lame", "-b:a", "192k", target,
+    ]
+    try:
+        done = subprocess.run(command, capture_output=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise FootageError(f"the sound could not be put together: {exc}") from None
+    if done.returncode != 0 or not os.path.isfile(target) or not os.path.getsize(target):
+        detail = (done.stderr or b"").decode("utf-8", "replace").strip()[-300:]
+        raise FootageError(
+            f"the sound could not be put together: {detail or 'ffmpeg failed'}")
+
+
+def fetch_sound(address: Any, parts: Any, folder: str) -> str:
+    """The sound of those parts of the video, joined in the order given, as
+    one mp3 in ``folder``. Returns its path.
+
+    This is the other half of ``fetch``: the picture comes without sound, and
+    the sound comes without picture, to be the recording a video is made over.
+    Only the parts asked for are downloaded.
+    """
+    video = video_id(address)
+    chosen = sound_parts(parts)
+    named = ",".join(f"{begin:.3f}-{finish:.3f}" for begin, finish in chosen)
+    digest = hashlib.sha1(f"{video}:{named}".encode("utf-8")).hexdigest()[:10]
+    target = os.path.join(folder, f"sound-{video}-{digest}.mp3")
+    if os.path.isfile(target) and os.path.getsize(target):
+        return target
+    ffmpeg = utils.get_ffmpeg_binary()
+    work = tempfile.mkdtemp(prefix="sound-")
+    try:
+        sources = []
+        for position, (begin, finish) in enumerate(chosen):
+            logger.info(f"getting sound {video} {begin:.2f}-{finish:.2f}")
+            part_folder = os.path.join(work, str(position))
+            os.makedirs(part_folder)
+            part = _download(
+                f"https://www.youtube.com/watch?v={video}", begin, finish,
+                part_folder, ffmpeg, sound=True,
+            )
+            sources.append((part, finish - begin))
+        staged = os.path.join(work, "joined.mp3")
+        _join_sound(sources, staged, ffmpeg)
+        os.makedirs(folder, exist_ok=True)
+        shutil.move(staged, target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return target
+
+
+def captions(address: Any) -> "list[tuple[float, str]]":
+    """YouTube's own captions for the whole video, word by word with the time
+    each is said: ``[(seconds, word), ...]``. Nothing of the video itself is
+    downloaded. This is how the parts worth taking are found in a long video
+    before any sound is fetched."""
+    import json
+
+    video = video_id(address)
+    try:
+        from yt_dlp import YoutubeDL
+    except ImportError:
+        raise FootageError(INSTALL_HINT) from None
+    work = tempfile.mkdtemp(prefix="captions-")
+    try:
+        options = {
+            "skip_download": True, "writesubtitles": True,
+            "writeautomaticsub": True, "subtitleslangs": ["en-orig", "en"],
+            "subtitlesformat": "json3", "noplaylist": True, "quiet": True,
+            "no_warnings": True, "noprogress": True,
+            "outtmpl": os.path.join(work, "c.%(ext)s"),
+        }
+        proxy = _proxy()
+        if proxy:
+            options["proxy"] = proxy
+        try:
+            with YoutubeDL(options) as downloader:
+                downloader.download([f"https://www.youtube.com/watch?v={video}"])
+        except Exception as exc:
+            reason = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).strip()
+            raise FootageError(
+                f"YouTube would not hand over the captions: {reason[:300]}") from None
+        files = sorted(name for name in os.listdir(work) if name.endswith(".json3"))
+        if not files:
+            raise FootageError("that video has no English captions")
+        # The original-language track first: the other is a translation of it.
+        files.sort(key=lambda name: "orig" not in name)
+        with open(os.path.join(work, files[0]), encoding="utf-8") as handle:
+            events = json.load(handle).get("events") or []
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    words = []
+    for event in events:
+        for piece in event.get("segs") or []:
+            word = str(piece.get("utf8") or "").strip()
+            if word:
+                at = (event.get("tStartMs", 0) + piece.get("tOffsetMs", 0)) / 1000
+                words.append((round(at, 2), word))
+    return words
 
 
 # ---- the part chosen in the browser, waiting for the editor to ask for it

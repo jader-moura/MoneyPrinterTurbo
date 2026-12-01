@@ -2103,6 +2103,12 @@ body {
 .files .file button {
   border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px;
 }
+/* The recording taken from a YouTube video instead of a file. */
+.files .sound-from {
+  display: flex; flex-direction: column; gap: 4px;
+  margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line);
+}
+.files .sound-from .btn { align-self: flex-start; }
 /* 画风卡片：样图在上，名字在下。 */
 .style-cards {
   display: grid;

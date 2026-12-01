@@ -661,6 +661,13 @@ def _spoken_words_once(audio_path: str, task_dir: str) -> List[Tuple[float, floa
         return spoken
 
 
+def spoken_words(audio_path: str, folder: str) -> List[Tuple[float, float, str]]:
+    """Every word heard in ``audio_path`` with its start and end, heard once
+    and kept in ``folder``. Raises :class:`FinishError` when the speech model
+    cannot be loaded."""
+    return _spoken_words_once(audio_path, folder)
+
+
 _LISTENING = threading.Lock()
 
 

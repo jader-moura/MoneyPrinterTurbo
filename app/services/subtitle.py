@@ -24,6 +24,33 @@ model = None
 _model_init_lock = threading.Lock()
 
 
+def model_at_hand() -> bool:
+    """Whether the speech model can be loaded without downloading anything.
+
+    Loading it by name downloads it when it is missing, which is gigabytes for
+    the larger sizes; callers that were not asked to transcribe check here
+    first and do without rather than start that download unasked.
+    """
+    if WhisperModel is None:
+        return False
+    if model is not None:
+        return True
+    if os.path.isfile(f"{utils.root_dir()}/models/whisper-{model_size}/model.bin"):
+        return True
+    if os.path.isfile(os.path.join(str(model_size), "model.bin")):
+        return True
+    try:
+        from faster_whisper.utils import _MODELS
+        from huggingface_hub import try_to_load_from_cache
+
+        repository = _MODELS.get(model_size) or (
+            model_size if "/" in str(model_size) else "")
+        return bool(repository) and isinstance(
+            try_to_load_from_cache(repository, "model.bin"), str)
+    except Exception:  # pragma: no cover - an unknown layout means "not sure"
+        return False
+
+
 def _ensure_model_loaded() -> bool:
     """Load the large Whisper model once, even when jobs start concurrently."""
     global model

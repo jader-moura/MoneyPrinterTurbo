@@ -18,6 +18,7 @@ from app.models import const
 from app.models.schema import VideoConcatMode, VideoParams
 from app.services import bgm as bgm_service
 from app.services import finishing
+from app.services import recording
 from app.services import (
     codex_image,
     codex_oauth,
@@ -834,6 +835,14 @@ def generate_audio(
         )
         return None, None, None
 
+    if not custom_audio_file and recording.mixed(getattr(params, "scene_plan", None)):
+        return _narrate_around_recordings(
+            task_id, params, video_script,
+            voxcpm_reference_audio=voxcpm_reference_audio,
+            voxcpm_prompt_audio=voxcpm_prompt_audio,
+            voxcpm_prompt_text=voxcpm_prompt_text,
+        )
+
     if not custom_audio_file:
         reusable_preview = _resolve_reusable_voice_preview(
             task_id,
@@ -893,6 +902,80 @@ def generate_audio(
         return custom_audio_file, audio_duration, None
 
 
+def _narrate_around_recordings(
+    task_id, params, video_script, *, voxcpm_reference_audio=None,
+    voxcpm_prompt_audio=None, voxcpm_prompt_text="",
+):
+    """The sound of a scene plan some of whose scenes play a recording taken
+    from YouTube: the voice reads the rest, and the pieces are joined in the
+    plan's order. Like a recording, it comes with no time for each line; the
+    subtitle stage gets those by listening."""
+    from app.services import scene_plan
+
+    scenes = params.scene_plan
+    same = lambda text: " ".join(str(text or "").split())  # noqa: E731
+    if same(scene_plan.script_of({"scenes": scenes})) != same(video_script):
+        _mark_task_failed(
+            task_id, "audio",
+            "the script no longer matches the scene plan, so there is no "
+            "telling where its recordings go; send the plan again with the "
+            "new narration",
+        )
+        return None, None, None
+
+    def speak(text: str, file: str) -> bool:
+        kwargs = {
+            "text": text,
+            "voice_name": voice.parse_voice_name(params.voice_name),
+            "voice_rate": params.voice_rate,
+            "voice_file": file,
+        }
+        if voxcpm_reference_audio is not None:
+            kwargs["voxcpm_reference_audio"] = voxcpm_reference_audio
+        if voxcpm_prompt_audio is not None:
+            kwargs["voxcpm_prompt_audio"] = voxcpm_prompt_audio
+            kwargs["voxcpm_prompt_text"] = voxcpm_prompt_text
+        return voice.tts(**kwargs) is not None
+
+    audio_file = path.join(utils.task_dir(task_id), "audio.mp3")
+    try:
+        recording.narrate_around(scenes, speak, utils.task_dir(task_id), audio_file)
+    except recording.RecordingError as exc:
+        _mark_task_failed(task_id, "audio", str(exc))
+        return None, None, None
+    audio_duration = math.ceil(voice.get_audio_duration(audio_file))
+    if audio_duration == 0:
+        _mark_task_failed(task_id, "audio", "generated audio duration is zero")
+        return None, None, None
+    return audio_file, audio_duration, None
+
+
+def _time_script_against_recording(
+    task_id, video_script, audio_file, final_subtitle_path,
+) -> bool:
+    """Time the script's lines against an uploaded recording by listening to
+    it. Only with a speech model that is already on this machine: this is not
+    the place to start a download nobody asked for."""
+    if not subtitle.model_at_hand():
+        logger.info(
+            "the recording cannot be listened to (the whisper model is not on "
+            "this machine), so the pictures will be spread evenly; set "
+            "subtitle_provider = \"whisper\" to download it"
+        )
+        return False
+    try:
+        with staged_subtitle_file(final_subtitle_path) as subtitle_path:
+            if not recording.time_the_script(
+                video_script, audio_file, utils.task_dir(task_id), subtitle_path
+            ):
+                return False
+            os.replace(subtitle_path, final_subtitle_path)
+        return True
+    except Exception as exc:
+        logger.warning(f"the script could not be timed against the recording: {exc}")
+        return False
+
+
 def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
     """
     Generate the subtitle file for the video script.
@@ -932,6 +1015,18 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
 
     final_subtitle_path = path.join(utils.task_dir(task_id), "subtitle.srt")
     subtitle_provider = config.app.get("subtitle_provider", "edge").strip().lower()
+    if (
+        sub_maker is None
+        and subtitle_provider != "whisper"
+        and (str(getattr(params, "custom_audio_file", "") or "").strip()
+             or recording.mixed(getattr(params, "scene_plan", None)))
+        and _time_script_against_recording(
+            task_id, video_script, audio_file, final_subtitle_path)
+    ):
+        # A recording has no voice to hand back the time of each line, so the
+        # script is timed by listening to it. Without this the pictures of a
+        # video made over a recording are spread evenly, whatever is said.
+        return final_subtitle_path
     if timing_only:
         if sub_maker is None:
             logger.info(

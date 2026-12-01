@@ -503,6 +503,13 @@ def _checked(task_id: str, index, *, voiced: bool):
         raise RetakeError(
             "this narration is an audio file you supplied, so there is no "
             "voice to record one line with")
+    if voiced and any(
+            isinstance(scene, dict) and scene.get("recording")
+            for scene in (payload.get("params") or {}).get("scene_plan") or []):
+        raise RetakeError(
+            "this narration has recordings taken from a video in it, and one "
+            "line cannot be recorded apart from them; re-record the whole "
+            "narration instead")
     try:
         audio = scene_manifest.resolve_task_file(task_id, payload.get("audio_file"))
         subtitle = scene_manifest.resolve_task_file(task_id, payload.get("subtitle_path"))
