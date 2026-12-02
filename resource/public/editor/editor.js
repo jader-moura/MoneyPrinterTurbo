@@ -7824,6 +7824,24 @@ function videoClipSeconds(scene) {
   return typical * frames / 81;
 }
 
+/** Why "animate all" found nothing, in the words of what is on the timeline.
+    "Already a video scene" is only said when every scene really is one. */
+function nothingToAnimate(pictures) {
+  if (((pictures && pictures.skipped) || []).length) {
+    return "No picture can be animated: every still scene is longer than a "
+      + "video scene can cover.";
+  }
+  const still = (state.scenes || [])
+    .filter((scene) => !scene.video && !scene.animate && scene.exists)
+    .map((scene) => scene.index + 1);
+  if (!still.length) return "Every picture in this video is already a video scene.";
+  return `The ${still.length === 1 ? "picture" : `${still.length} pictures`} left `
+    + `(scene${still.length === 1 ? "" : "s"} ${still.join(", ")}) `
+    + `${still.length === 1 ? "is a photo, an upload or a map" : "are photos, uploads or maps"}`
+    + " you chose, which “Animate all” leaves as they are. To animate one, "
+    + "choose “Video clip” under Video scene in that scene's panel.";
+}
+
 function markedScenes() {
   return (state.scenes || []).filter((scene) => scene.animate);
 }
@@ -8388,10 +8406,24 @@ ui.animateAll.addEventListener("click", async () => {
     // Cancelled while it was looking, or asked again: this answer is stale.
     if (state.videoAsking !== asked || ui.videoModal.hidden) return;
     if (!pictures.scenes.length && !markedScenes().length) {
+      // Nothing left to add, as far as this page knows. But the page may be
+      // behind: the pictures may have been marked, or be animating right now,
+      // since it was loaded. Read it again before saying anything, or the
+      // answer is "already animated" while they are in fact still pictures.
+      await refresh();
+      await adoptVideoBatch();
+      const video = state.video || {};
+      if (video.running && video.task_id === state.taskId) {
+        state.videoHidden = false;
+        drawVideoBatch(video);
+        say(`This video's pictures are being animated now: ${video.done || 0} of `
+          + `${video.total || 0} done`
+          + (video.remaining ? `, ${aboutTime(video.remaining)} left.` : "."));
+        return;
+      }
+      if (markedScenes().length) { askForVideoScenes(pictures); return; }
       ui.videoModal.hidden = true;
-      say((pictures.skipped || []).length
-        ? "No picture can be animated: every still scene is longer than a video scene can cover."
-        : "Every picture in this video is already a video scene.", "warn");
+      say(nothingToAnimate(pictures), "warn");
       return;
     }
     askForVideoScenes(pictures);
