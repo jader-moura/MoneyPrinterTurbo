@@ -37,6 +37,8 @@ const DIRECTION_KINDS = {
   // A sound from the catalogue (editor-audio.js). It is put by its point: a
   // riser ends there, a boom starts there. The clip shows its whole length.
   effect: { name: "Sound effect", row: "row-c", css: "sfx", lasts: false },
+  // An effect on a moment of the picture (editor-fx.js): a flash, a shake.
+  fx: { name: "Effect", row: "row-d", css: "fx", lasts: true },
 };
 
 /* What "+ Direction" offers. A title card is the one piece that is not an
@@ -47,6 +49,7 @@ const DIRECTION_MENU = [
   { label: "Stat", hint: "a figure and what it counts", kind: "stat" },
   { label: "Impact", hint: "one low hit", kind: "impact" },
   { label: "Sound effect…", hint: "whoosh, riser, heartbeat…", kind: "effect" },
+  { label: "Effect…", hint: "flash, shake, glitch, black and white…", kind: "fx" },
   { label: "Music off", hint: "the music drops out", kind: "music_off" },
   { label: "Ambience: wind", hint: "wind under the picture", kind: "ambience", sound: "wind" },
   { label: "Ambience: room", hint: "room tone under the picture", kind: "ambience", sound: "room" },
@@ -76,6 +79,7 @@ function directionItemLabel(item) {
   if (item.kind === "music_off") return "music off";
   if (item.kind === "ambience") return item.sound || "ambience";
   if (item.kind === "effect") return item.label || "sound";
+  if (item.kind === "fx") return item.label || "effect";
   return "impact";
 }
 
@@ -86,7 +90,7 @@ function directionItemTip(item) {
     : item.kind === "stat"
       ? `: ${item.figure}${item.caption ? " — " + item.caption : ""}`
       : item.kind === "ambience" ? `: ${item.sound}`
-        : item.kind === "effect" ? `: ${item.label || ""}` : "";
+        : item.kind === "effect" || item.kind === "fx" ? `: ${item.label || ""}` : "";
   const when = kind.lasts ? `${fmt(item.start)}–${fmt(item.end)}` : fmt(item.start);
   return `${kind.name}${said} · ${when}\n`
     + (kind.lasts ? "Drag to move it, drag an end to stretch it" : "Drag to move it")
@@ -139,7 +143,26 @@ function drawDirectionItems(lane, ready, px) {
     mark.addEventListener("pointerdown", (event) => startDirectionDrag(event, item, "move"));
     lane.appendChild(mark);
   }
+  layoutDirectionRows();
   return true;
+}
+
+/** The track is only as tall as the rows in use. The first two (the title,
+    cards and stats; the music and ambience) are always there. Sound effects
+    and picture effects each get a row of their own when there is one, so a
+    video with neither keeps the timeline short. */
+function layoutDirectionRows() {
+  const lane = ui.directionLane;
+  let top = 34;
+  for (const row of ["row-c", "row-d"]) {
+    const marks = lane.querySelectorAll(`.dir-mark.${row}`);
+    if (!marks.length) continue;
+    for (const mark of marks) mark.style.top = top + "px";
+    top += 16;
+  }
+  const height = (top > 34 ? top + 2 : 34) + "px";
+  lane.style.height = height;
+  ui.directionCell.style.height = height;
 }
 
 /** Move a piece (`mode` "move"), or one of its ends ("start", "end"), with
@@ -303,7 +326,7 @@ function newDirectionItem(choice) {
   if (blocked) { say(blocked, "warn"); return; }
   const at = Math.max(0, state.playhead);
   if (choice.card) { openCard(null, at); return; }
-  if (choice.kind === "title" || choice.kind === "stat" || choice.kind === "effect") {
+  if (["title", "stat", "effect", "fx"].includes(choice.kind)) {
     const existing = choice.kind === "title"
       && ((state.direction && state.direction.items) || []).find((one) => one.kind === "title");
     if (existing) {
@@ -315,7 +338,7 @@ function newDirectionItem(choice) {
     state.dirItem = {
       id: "", kind: choice.kind, fresh: true, start: at, end: null,
       text: "", tagline: "", on: "picture", score: false, figure: "", caption: "",
-      sound: "", level: 0,
+      sound: "", level: 0, fx: "", strength: 1,
     };
     state.card = null;
     state.line = -1;
@@ -337,7 +360,8 @@ function saveDirectionItem(item) {
       : item.kind === "ambience" ? { sound: item.sound, level: Number(item.level) || 0 }
         : item.kind === "impact" ? { level: Number(item.level) || 0 }
           : item.kind === "effect" ? { sound: item.sound, level: Number(item.level) || 0 }
-            : {};
+            : item.kind === "fx" ? { fx: item.fx, strength: Number(item.strength) || 1 }
+              : {};
   if (item.fresh) {
     addDirectionItem({ ...body, kind: item.kind, time: Number(item.start.toFixed(3)) });
   } else {
@@ -351,10 +375,12 @@ function drawDirectionItemPanel(item) {
   let save = null;
   const complete = () => (item.kind === "title" ? !!item.text.trim()
     : item.kind === "stat" ? !!item.figure.trim()
-      : item.kind === "effect" ? !!item.sound : true);
+      : item.kind === "effect" ? !!item.sound
+        : item.kind === "fx" ? !!item.fx : true);
 
   const says = inspectorGroup(
-    item.kind === "ambience" || item.kind === "effect" ? "What is heard" : "What it says");
+    item.kind === "ambience" || item.kind === "effect" ? "What is heard"
+      : item.kind === "fx" ? "What it does" : "What it says");
   const field = (label, key, hint) => {
     const wrap = document.createElement("div");
     wrap.className = "field";
@@ -421,6 +447,8 @@ function drawDirectionItemPanel(item) {
   } else if (item.kind === "effect") {
     drawSoundPicker(says, item, () => { if (save) save.disabled = !complete(); });
     drawLevelField(says, item);
+  } else if (item.kind === "fx") {
+    drawFxPicker(says, item, () => { if (save) save.disabled = !complete(); });
   } else {
     const what = document.createElement("p");
     what.className = "hint";

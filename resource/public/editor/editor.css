@@ -1666,7 +1666,8 @@ body {
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
 /* Sound effects: a third row on the Direction track, and the list they are
    chosen from. */
-#direction-lane, #direction-cell { height: 52px; }
+/* Its height follows the rows in use: see layoutDirectionRows. */
+#direction-lane, #direction-cell { height: 34px; }
 .dir-mark.row-c { top: 34px; }
 .dir-mark.sfx { background: #3b2f4d; border: 1px solid #8a6fc2; color: #e3d8f7; }
 .dir-mark.sfx.missing { border-style: dashed; opacity: .6; }
@@ -1702,6 +1703,24 @@ body {
 .sfx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sfx-long { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .sfx-list .hint { margin: 8px 4px 4px; }
+/* Effects on a moment of the picture: a fourth row on the Direction track,
+   and the sheets the preview lays over the picture for them. */
+.dir-mark.row-d { top: 50px; }
+.dir-mark.fx { background: #4d3a2a; border: 1px solid #d08a4a; color: #f6e2cf; }
+.fx-sheets { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.fx-sheet { position: absolute; inset: 0; }
+.fx-edges { background: radial-gradient(ellipse at center, transparent 35%, #000 100%); }
+.fx-lines {
+  background: repeating-linear-gradient(to bottom,
+    rgba(0, 0, 0, .55) 0 1px, transparent 1px 3px);
+}
+.fx-grain {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, .5) 0.6px, transparent 0.8px),
+    radial-gradient(rgba(0, 0, 0, .6) 0.6px, transparent 0.8px);
+  background-size: 3px 3px, 4px 4px;
+  background-position: 0 0, 1px 2px;
+}
 /* Choosing the point of a camera move: a click on the picture sets it. */
 .frame.picking { cursor: crosshair; outline: 2px solid var(--accent); }
 .frame.picking > * { pointer-events: none; }

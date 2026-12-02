@@ -3192,6 +3192,7 @@ initDirectionEditing();
 initSnapping();
 initSelecting();
 initCamera();
+initFx();
 initWaves();
 
 /** 这一下键盘是打给时间线的，还是打给一个输入框的。
@@ -6362,6 +6363,8 @@ function movePlayhead() {
   soundDirection();
   // The scene's camera move, drawn on the preview (editor-camera.js).
   applyCameraPreview();
+  // And the effects on this moment: a flash, a shake (editor-fx.js).
+  applyFxPreview();
 }
 
 function tick() {
@@ -7340,6 +7343,9 @@ function drawDirectionTrack() {
   // that is where the first piece goes.
   const show = !!found && total > 0
     && (!!ready || !!found.note || found.can_direct === true);
+  // Back to its two rows until the pieces say they need more.
+  lane.style.height = "";
+  ui.directionCell.style.height = "";
   lane.hidden = !show;
   ui.directionCell.hidden = !show;
   if (!show) return;

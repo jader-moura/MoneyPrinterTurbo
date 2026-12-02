@@ -49,7 +49,8 @@ from loguru import logger
 from app.config import config
 from app.models.schema import VideoAspect, VideoParams
 from app.services import bgm as bgm_service
-from app.services import cold_open_score, scene_plan, sound_design, sound_effects
+from app.services import cold_open_score, moment_effects, scene_plan, sound_design
+from app.services import sound_effects
 from app.services import transition_sound as transition_sound_service
 from app.services.utils import ass_subtitles
 from app.utils import file_security, utils
@@ -242,8 +243,8 @@ _TITLE_CARDS_FILE = "title-cards.json"
 _DIRECTION_FILE = "direction.json"
 #: What an entry of that file can be, and which of them last from one moment
 #: to another instead of landing on one.
-HAND_KINDS = ("title", "stat", "impact", "music_off", "ambience", "effect")
-HAND_SPANS = ("title", "stat", "music_off", "ambience")
+HAND_KINDS = ("title", "stat", "impact", "music_off", "ambience", "effect", "fx")
+HAND_SPANS = ("title", "stat", "music_off", "ambience", "fx")
 #: A phrase is as many words as it takes to be found nowhere earlier.
 _PHRASE_WORDS = (4, 14)
 
@@ -529,6 +530,8 @@ def mix_graph(
 def picture_filters(
     *, look: str, duration: float, subtitle_file: str = "", fonts_dir: str = "",
     hold: float = 0.0,
+    effects: Sequence[Tuple[float, float, str, float]] = (),
+    size: Tuple[int, int] = (1080, 1920), fps: float = 30.0,
 ) -> str:
     """画面那一串滤镜：调色、暗角、颗粒、字幕、淡入淡出。
 
@@ -540,6 +543,11 @@ def picture_filters(
     if hold > 0.05:
         # 多垫半秒，由编码时的 -t 截齐：宁可多一帧，不能少一帧露出黑。
         chain.append(f"tpad=stop_mode=clone:stop_duration={hold + 0.5:.3f}")
+    # The effects that move the frame (a shake, a zoom punch) come first: what
+    # is laid over the picture afterwards does not shake with it.
+    moving = moment_effects.moving_filter(effects, size[0], size[1], fps)
+    if moving:
+        chain.append(moving)
     if spec.get("lut"):
         chain.append(f"lut3d=file={_quoted(spec['lut']())}:interp=tetrahedral")
     if spec["grade"]:
@@ -552,6 +560,9 @@ def picture_filters(
         if grain > 0:
             grain = max(grain, int(spec.get("grain", 0)))
             chain.append(f"noise=c0s={min(grain, 40)}:c0f=t+u")
+    # The effects on a moment (a flash, a glitch, black and white), over the
+    # finished look and under the captions, which they leave alone.
+    chain.extend(moment_effects.colour_filters(effects, size[0]))
     if subtitle_file:
         fonts = f":fontsdir={_quoted(fonts_dir)}" if fonts_dir else ""
         chain.append(f"ass={_quoted(subtitle_file)}{fonts}")
@@ -770,6 +781,9 @@ class Direction:
     # Sound effects from the catalogue (``sound_effects``), made by hand:
     # ``(the second its point lands on, its name, dB)``.
     effects: List[Tuple[float, str, float]] = field(default_factory=list)
+    # Effects on a moment of the picture (``moment_effects``), made by hand:
+    # ``(from, to, its name, how strong)``.
+    fx: List[Tuple[float, float, str, float]] = field(default_factory=list)
 
     @property
     def sounds(self) -> bool:
@@ -899,6 +913,7 @@ def _settled(found: Direction, duration: float) -> Direction:
     found.hits = hits
     found.hit_gains = {at: found.hit_gains[at] for at in hits if at in found.hit_gains}
     found.effects = sorted(one for one in found.effects if 0.0 <= one[0] < duration)
+    found.fx = sorted(one for one in found.fx if one[1] - one[0] >= 0.05)
     found.music_off = sound_design.merged(found.music_off, gap=4.0)
     found.beds = {kind: sound_design.merged(windows, gap=2.0)
                   for kind, windows in found.beds.items()}
@@ -1128,6 +1143,11 @@ def direct_by_hand(
                 found.stats.append(ass_subtitles.Stat(
                     start, min(end, duration - 2.5), str(entry["figure"]),
                     str(entry.get("caption") or "")))
+        elif kind == "fx":
+            # Seen, not heard: it does not wait on the sound design setting.
+            if entry.get("fx") in moment_effects.EFFECTS:
+                found.fx.append((start, min(end, duration), str(entry["fx"]),
+                                 moment_effects.strength_of(entry.get("strength", 1.0))))
         elif not sound:
             continue
         elif kind == "impact":
@@ -1211,6 +1231,9 @@ def hand_items(
         item["start"] = None if start is None else round(start, 3)
         if entry.get("kind") in HAND_SPANS:
             item["end"] = None if end is None else round(end, 3)
+        if entry.get("kind") == "fx":
+            item["label"] = moment_effects.EFFECTS.get(
+                str(entry.get("fx") or ""), ("effect",))[0]
         if entry.get("kind") == "effect":
             try:
                 sound = sound_effects.known(str(entry.get("sound") or ""))
@@ -1456,6 +1479,10 @@ def editor_direction(
         "level_range": list(LEVEL_RANGE),
         # Sound effects: where each one's point lands and where it starts.
         "effects": _described_effects(direction.effects),
+        # Effects on a moment of the picture, for the preview to draw.
+        "fx": [{"start": round(start, 3), "end": round(end, 3), "name": name,
+                "strength": strength}
+               for start, end, name, strength in direction.fx],
         "score": ({"until": round(direction.score[0], 3),
                    "cuts": [round(at, 3) for at in direction.score[1]]}
                   if direction.score else None),
@@ -1790,6 +1817,7 @@ def render(
             subtitle_file=os.path.basename(subtitle_file),
             fonts_dir=utils.font_dir() if subtitle_file else "",
             hold=hold,
+            effects=direction.fx, size=(width, height), fps=float(video_service.fps),
         )
         final_graph = f"[0:v]{picture}[v];[1:a]{','.join(audio_chain)}[a]"
 

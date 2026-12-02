@@ -1317,6 +1317,7 @@ def _item_fields(body: DirectionItemRequest) -> dict:
         "text": body.text, "tagline": body.tagline, "on": body.on,
         "score": body.score, "figure": body.figure, "caption": body.caption,
         "sound": body.sound, "level": body.level,
+        "fx": body.fx, "strength": body.strength,
     }
 
 

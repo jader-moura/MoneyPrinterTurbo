@@ -180,7 +180,7 @@ def _placed(task_id: str, params, task_dir: str, directed: bool, audio: str,
     shown = (
         found["title"] or found["cards"] or found["hits"]
         or found["music_off"] or found["beds"] or found["stats"]
-        or found["timelines"] or found["effects"]
+        or found["timelines"] or found["effects"] or found["fx"]
     )
     lost = sum(1 for item in found["items"] if item["start"] is None)
     if not shown and not found["items"]:

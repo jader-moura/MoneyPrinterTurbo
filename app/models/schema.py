@@ -1211,6 +1211,9 @@ class DirectionItemRequest(BaseModel):
     sound: Optional[str] = None
     # How much louder or quieter than usual an impact or an ambience is, in dB.
     level: Optional[float] = None
+    # An effect on a moment of the picture, and how strong it is (1 = usual).
+    fx: Optional[str] = None
+    strength: Optional[float] = None
 
 
 class SubtitleEditRequest(BaseModel):

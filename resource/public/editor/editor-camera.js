@@ -102,10 +102,11 @@ function applyCameraPreview() {
       wanted = `scale(${scale.toFixed(5)}) translate(${(-left).toFixed(4)}%, ${(-top).toFixed(4)}%)`;
     }
   }
-  if (ui.preview.style.transform !== wanted) {
-    ui.preview.style.transformOrigin = "0 0";
-    ui.preview.style.transform = wanted;
-  }
+  // Put on the picture together with the nudge of an effect on this moment
+  // (editor-fx.js): both scale it about its top left corner.
+  ui.preview.style.transformOrigin = "0 0";
+  state.cameraTransform = wanted;
+  composePreviewTransform();
 }
 
 async function saveCamera(scene, camera, said) {

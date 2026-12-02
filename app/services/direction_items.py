@@ -33,19 +33,20 @@ from typing import Any, List, Optional, Tuple
 from loguru import logger
 
 from app.services import direction_preview, finishing, scene_editor, scene_plan
-from app.services import sound_design, sound_effects, title_cards
+from app.services import moment_effects, sound_design, sound_effects, title_cards
 
 #: How long a new one lasts when the editor does not say.
-_NEW_SECONDS = {"title": 3.0, "stat": 4.0, "music_off": 6.0, "ambience": 8.0}
+_NEW_SECONDS = {"title": 3.0, "stat": 4.0, "music_off": 6.0, "ambience": 8.0, "fx": 1.0}
 #: The shortest and the longest each may be stretched to. A title or a stat
 #: shorter than this is not read; a sound shorter than its own fades is a click.
-_SHORTEST = {"title": 1.0, "stat": 1.0, "music_off": 1.0, "ambience": 1.0}
-_LONGEST = {"title": 12.0, "stat": 12.0}
+_SHORTEST = {"title": 1.0, "stat": 1.0, "music_off": 1.0, "ambience": 1.0,
+             "fx": moment_effects.SHORTEST}
+_LONGEST = {"title": 12.0, "stat": 12.0, "fx": moment_effects.LONGEST}
 _SOUNDS = ("impact", "music_off", "ambience", "effect")
 #: What each is called when it is spoken of.
 _NAMES = {"title": "title", "stat": "stat", "impact": "impact",
           "music_off": "music dropout", "ambience": "ambience",
-          "effect": "sound effect"}
+          "effect": "sound effect", "fx": "effect"}
 
 
 class DirectionError(scene_editor.SceneError):
@@ -143,6 +144,18 @@ def _worded(kind: str, fields: dict, entry: dict) -> None:
         if given("caption") or "caption" not in entry:
             entry["caption"] = _text(
                 fields.get("caption"), "the caption", scene_plan._STAT_CAPTION_CHARS, False)
+    if kind == "fx":
+        if given("fx") or "fx" not in entry:
+            try:
+                entry["fx"] = moment_effects.known(fields.get("fx"))
+            except moment_effects.EffectError as exc:
+                raise DirectionError(str(exc)) from exc
+        if given("strength"):
+            strength = moment_effects.strength_of(fields.get("strength"))
+            if abs(strength - 1.0) < 0.01:
+                entry.pop("strength", None)
+            else:
+                entry["strength"] = round(strength, 2)
     if kind == "effect" and (given("sound") or "sound" not in entry):
         try:
             entry["sound"] = sound_effects.known(str(fields.get("sound") or ""))["name"]
@@ -192,7 +205,8 @@ def _timed(video: _Video, kind: str, start: float, end: Optional[float],
                 raise DirectionError(
                     f"that is too close to the end of the video for a {name}")
             raise DirectionError(
-                f"a {name} lasts at least {_SHORTEST[kind]:g} second")
+                f"a {name} lasts at least {_SHORTEST[kind]:g} second"
+                + ("" if _SHORTEST[kind] == 1 else "s"))
     entry["phrase"], entry["offset"] = video.tie(start)
     if kind in finishing.HAND_SPANS:
         entry["until"], entry["until_offset"] = video.tie(end)
@@ -220,9 +234,13 @@ def add(task_id: str, kind: Any, time: Any, end: Any = None, **fields: Any) -> d
         video = _Video(task_id)
         _allowed(video, kind)
         entry: dict = {"id": uuid.uuid4().hex[:8], "kind": kind}
-        _timed(video, kind, _seconds(time, "the time"),
-               None if end is None else _seconds(end, "the end"), entry)
+        # What it says first: an effect's own length depends on which it is.
         _worded(kind, fields, entry)
+        start = _seconds(time, "the time")
+        if kind == "fx" and end is None:
+            end = start + moment_effects.EFFECTS[entry["fx"]][2]
+        _timed(video, kind, start,
+               None if end is None else _seconds(end, "the end"), entry)
         video.entries.append(entry)
         video.save(f"Add {_NAMES[kind]}")
         logger.info(f"added a {_NAMES[kind]} to {task_id} at {float(time):.2f}s")
