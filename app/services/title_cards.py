@@ -28,12 +28,11 @@ from typing import Any, List, Optional, Tuple
 
 from loguru import logger
 
-from app.services import direction_preview, finishing, scene_editor, scene_plan
+from app.services import direction_preview, edit_history, finishing, scene_editor
+from app.services import scene_manifest, scene_plan
 from app.services.utils import ass_subtitles
 from app.utils import utils
 
-#: A phrase is as many words as it takes to be found nowhere earlier.
-_PHRASE_WORDS = (4, 14)
 #: How far from a card's start a click may be and still mean that card.
 _NEAR = 0.5
 #: Kept between two cards, as the finishing pass does.
@@ -58,42 +57,68 @@ def _text(value: Any, what: str, most: int, needed: bool) -> str:
     return text
 
 
-class _Video:
-    """What placing a card needs: the words with their times, how long the
-    video runs, and the cards as the file has (or would have) them."""
+class Narration:
+    """What placing anything on the spoken words needs: the words with their
+    times and how long the video runs. Shared with the rest of the direction
+    made by hand (``direction_items``), which names its own things in the
+    reasons it gives."""
+
+    error = CardError
+    #: "the render adds no ..."
+    adds = "title cards"
+    #: "record the narration first: ... placed on the words it says"
+    one = "a card is"
+    #: "... no words to place ... on"
+    thing = "a card"
 
     def __init__(self, task_id: str) -> None:
         scene_editor._require_idle(task_id)
-        params = scene_editor.load_params(task_id)
-        task_dir = utils.task_dir(task_id)
+        self.task_id = task_id
+        self.params = scene_editor.load_params(task_id)
+        self.task_dir = utils.task_dir(task_id)
         try:
-            finished = finishing.wanted(params)
+            finished = finishing.wanted(self.params)
         except finishing.FinishError as exc:
-            raise CardError(str(exc)) from exc
+            raise self.error(str(exc)) from exc
         if not finished:
-            raise CardError(
-                "this video has no Finish look, so the render adds no title "
-                "cards; choose a Finish look first")
-        if not finishing.setting("title_cards"):
-            raise CardError("title cards are turned off in the finishing settings")
+            raise self.error(
+                f"this video has no Finish look, so the render adds no {self.adds}; "
+                "choose a Finish look first")
+        self.allowed()
         audio, subtitle, seconds = direction_preview._files(task_id)
         if not audio or not subtitle:
-            raise CardError(
-                "record the narration first: a card is placed on the words it says")
+            raise self.error(
+                f"record the narration first: {self.one} placed on the words it says")
 
         # The same words, timed the same way, as the editor's preview and the
         # render use. Never listened to here: that takes minutes.
-        scenes = finishing._plan_scenes(task_dir, params)
-        directed = scene_plan.directed(scenes)
+        self.scenes = finishing._plan_scenes(self.task_dir, self.params)
+        directed = finishing.directs(self.task_dir, self.params)
         fade_out = finishing.setting("fade_out")
         self.duration = max(0.0, float(seconds)) + (fade_out if fade_out > 0 else 0.3)
         heard = (finishing.setting("word_timing") == "whisper"
-                 and finishing._saved_spoken_words(audio, task_dir) is not None)
+                 and finishing._saved_spoken_words(audio, self.task_dir) is not None)
         _, self.words = finishing.narration_words(
-            params, subtitle, audio, task_dir, precise=directed, listen=heard)
+            self.params, subtitle, audio, self.task_dir, precise=directed, listen=heard)
         if not self.words:
-            raise CardError("this video's narration has no words to place a card on")
+            raise self.error(
+                f"this video's narration has no words to place {self.thing} on")
 
+    def allowed(self) -> None:
+        """Raises when the finishing settings turn this kind of thing off."""
+
+
+class _Video(Narration):
+    """What placing a card needs: the words with their times, how long the
+    video runs, and the cards as the file has (or would have) them."""
+
+    def allowed(self) -> None:
+        if not finishing.setting("title_cards"):
+            raise CardError("title cards are turned off in the finishing settings")
+
+    def __init__(self, task_id: str) -> None:
+        super().__init__(task_id)
+        task_dir = self.task_dir
         self.path = os.path.join(task_dir, finishing._TITLE_CARDS_FILE)
         if os.path.isfile(self.path):
             try:
@@ -106,7 +131,8 @@ class _Video:
             self.entries: List[dict] = [e for e in saved or [] if isinstance(e, dict)]
         else:
             # The cards the scene plan places become the file's first content.
-            planned = finishing.direct(scenes, self.words, self.duration)
+            planned = finishing.directed_as_made(
+                task_dir, self.params, self.words, self.duration)
             self.entries = [
                 {"phrase": self.phrase_at(self._word(start)),
                  "title": title, "subtitle": subtitle}
@@ -123,11 +149,9 @@ class _Video:
     def phrase_at(self, at: int) -> str:
         """Words from word ``at`` on, enough of them to be found nowhere
         earlier in the narration."""
-        start = self.words[at].start
-        for count in range(_PHRASE_WORDS[0], _PHRASE_WORDS[1] + 1):
-            phrase = " ".join(str(word.text) for word in self.words[at: at + count])
-            if ass_subtitles.find_phrase(self.words, phrase) == start:
-                return phrase
+        phrase = finishing.phrase_at(self.words, at)
+        if phrase is not None:
+            return phrase
         raise CardError(
             "the words said there are said the same way earlier in the "
             "narration, so a card cannot be tied to them; move it a few words")
@@ -164,11 +188,21 @@ class _Video:
                     f"{_clock(found)}; a card stays {length:g}s and they need "
                     f"{_APART:g}s between them")
 
-    def save(self) -> None:
+    def save(self, label: str = "Edit title card") -> None:
+        remember(self.task_id, label)
         partial = f"{self.path}.{os.getpid()}.part"
         with open(partial, "w", encoding="utf-8") as handle:
             json.dump(self.entries, handle, ensure_ascii=False, indent=2)
         os.replace(partial, self.path)
+
+
+def remember(task_id: str, label: str) -> None:
+    """Puts the video as it is now on the undo stack, before a file of its
+    direction is written. Those files are not in the scene list, which is
+    where every other edit is remembered from."""
+    edit_history.mark(
+        task_id, scene_manifest.load_raw(task_id),
+        scene_manifest.load(task_id).get("scenes") or [], label)
 
 
 def _place(video: _Video, time: Any) -> Tuple[float, str]:
@@ -190,7 +224,7 @@ def add(task_id: str, time: Any, title: Any, subtitle: Any = "") -> dict:
         start, phrase = _place(video, time)
         video.fits(start)
         video.entries.append({"phrase": phrase, "title": title, "subtitle": subtitle})
-        video.save()
+        video.save("Add title card")
         logger.info(f"added title card {title!r} to {task_id} at {start:.2f}s")
     return direction_preview.describe(task_id)
 
@@ -212,7 +246,7 @@ def change(task_id: str, start: Any, *, title: Any = None, subtitle: Any = None,
             moved, entry["phrase"] = _place(video, time)
             video.fits(moved, skip=at)
         video.entries[at] = entry
-        video.save()
+        video.save("Edit title card")
         logger.info(f"changed title card {entry.get('title')!r} of {task_id}")
     return direction_preview.describe(task_id)
 
@@ -224,6 +258,6 @@ def remove(task_id: str, start: Any) -> dict:
         gone = video.entries.pop(video.pick(start))
         # An empty file is kept: it says "no cards", where no file would have
         # the plan's cards back, or the model asked for some at the render.
-        video.save()
+        video.save("Delete title card")
         logger.info(f"removed title card {gone.get('title')!r} from {task_id}")
     return direction_preview.describe(task_id)

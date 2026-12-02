@@ -482,7 +482,9 @@ class TestTheEditorOffersIt:
             'ctrl && key === "d") duplicateSelected()',
             'key === " "',
             'key === "s") splitAtPlayhead()',
-            'key === "Delete" || key === "Backspace") deleteSelected()',
+            'key === "Delete" || key === "Backspace") {',
+            # A piece of the direction open in the panel goes first.
+            'if (!deleteSelectedDirection()) deleteSelected();',
             'key === "ArrowLeft"', 'key === "ArrowRight"',
             'key === "ArrowUp") stepScene(-1)', 'key === "ArrowDown") stepScene(1)',
         ):

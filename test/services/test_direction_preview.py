@@ -181,14 +181,14 @@ class TestWhatTheEditorIsTold:
     def test_a_plan_without_direction_has_nothing_to_show(self, task_root):
         with _from_the_subtitles():
             found = direction_preview.describe(_task(task_root, directions=None))
-        assert found == {"state": "none", "note": ""}
+        assert (found["state"], found["note"]) == ("none", "")
 
     def test_without_a_finish_look_the_direction_is_reported_as_not_rendered(self, task_root):
         found = direction_preview.describe(_task(task_root, look=""))
         assert found["state"] == "off" and "Finish look" in found["note"]
         plain = direction_preview.describe(
             _task(task_root, look="", directions=None, task_id="plain"))
-        assert plain == {"state": "none", "note": ""}
+        assert (plain["state"], plain["note"]) == ("none", "")
 
     def test_direction_that_cannot_be_placed_says_so(self, task_root):
         task_id = _task(task_root)

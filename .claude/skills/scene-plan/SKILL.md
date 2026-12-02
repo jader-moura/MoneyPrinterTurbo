@@ -579,6 +579,17 @@ through, the scenes stay as they are. You write a **direction file** that says
 what goes on which scene, and one command stores it with the video.
 This only works for a video that was made from a scene plan.
 
+The user can also do this by hand in the editor, on any video with a Finish
+look: **+ Direction** above the timeline adds a title, a title card, a stat,
+an impact, ambience or a stretch without music at the playhead, and each one
+is then dragged, stretched or deleted on the Direction track. What they change
+there is kept in `direction.json` in the video's folder, and while that file
+exists it decides the title, the stats and the sounds: a direction file
+written here for those is stored but not used (the command says so when it
+runs). Cards, maps, pauses and timeline dates written here still apply. If the
+user has already directed the video in the editor, ask before writing a
+direction file over it.
+
 1. List the video's scenes. The task is the id in the editor's address
    (`...?task=<id>`); the whole address works too:
 

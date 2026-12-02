@@ -238,6 +238,14 @@ _MUSIC_IN_SECONDS = 4.0
 _SCORE_MIX_LUFS = -14.0
 _TITLE_CARD_MIN_VIDEO_SECONDS = 60.0
 _TITLE_CARDS_FILE = "title-cards.json"
+#: The direction made by hand in the editor (see :func:`direct_by_hand`).
+_DIRECTION_FILE = "direction.json"
+#: What an entry of that file can be, and which of them last from one moment
+#: to another instead of landing on one.
+HAND_KINDS = ("title", "stat", "impact", "music_off", "ambience")
+HAND_SPANS = ("title", "stat", "music_off", "ambience")
+#: A phrase is as many words as it takes to be found nowhere earlier.
+_PHRASE_WORDS = (4, 14)
 
 _VOICE_CHAIN = (
     "highpass=f=70,"
@@ -831,6 +839,12 @@ def direct(
             found.music_off.append((start, end))
         if wanted.get("ambience") in sound_design.BED_RMS_DB:
             found.beds.setdefault(wanted["ambience"], []).append((start, end))
+    return _settled(found, duration)
+
+
+def _settled(found: Direction, duration: float) -> Direction:
+    """What is left once the things that would land on each other are sorted
+    out. The same for a plan's direction and for one made by hand."""
     # One stat leaves before the next one comes.
     found.stats.sort(key=lambda stat: stat.start)
     for stat, after in zip(found.stats, found.stats[1:]):
@@ -894,6 +908,243 @@ def _timelines(
     if events:
         close(events[-1][1] + 1.0)
     return found
+
+
+# --------------------------------------------------------------------------
+# Direction made by hand in the editor
+#
+# A scene plan ties its direction to scenes. A video with no plan has none to
+# tie it to, and one that has a plan can only be directed scene by scene. So
+# what the editor adds is kept in ``direction.json`` the way a title card is
+# kept: as the words the narration is saying, plus how far from them. It then
+# stays on those words when a line is recorded again, a pause is spliced in
+# or the pictures are moved.
+#
+#     [{"id": "9c1e", "kind": "impact", "phrase": "He starts to dig", "offset": -0.1},
+#      {"id": "a802", "kind": "music_off", "phrase": "...", "offset": 0.0,
+#       "until": "...", "until_offset": 1.2}]
+#
+# While the file is there it decides the title, the stats and the sounds, and
+# the plan's own are not used. Cards stay in ``title-cards.json``; the dates
+# of a timeline strip stay in the plan.
+# --------------------------------------------------------------------------
+
+
+def phrase_at(words: Sequence[ass_subtitles.Word], at: int) -> Optional[str]:
+    """Words from word ``at`` on, enough of them to be found nowhere earlier
+    in the narration; ``None`` when they are said the same way earlier."""
+    start = words[at].start
+    for count in range(_PHRASE_WORDS[0], _PHRASE_WORDS[1] + 1):
+        phrase = " ".join(str(word.text) for word in words[at: at + count])
+        if ass_subtitles.find_phrase(words, phrase) == start:
+            return phrase
+    return None
+
+
+def anchor(
+    words: Sequence[ass_subtitles.Word], time: float,
+) -> Optional[Tuple[str, float]]:
+    """``(phrase, offset)`` for a moment of the video: the words that start
+    nearest to it and how many seconds after they start (before, when it is
+    negative). ``None`` when the narration has no words to tie it to.
+
+    The nearest, not the last ones said: an impact put a moment before a
+    sentence belongs to that sentence, and has to move with it when a pause
+    is spliced in ahead of it."""
+    spoken = [at for at, word in enumerate(words) if ass_subtitles._key(word.text)]
+    if not spoken:
+        return None
+    nearest = min(
+        range(len(spoken)),
+        key=lambda place: abs(float(words[spoken[place]].start) - float(time)))
+    # The words said there may be said the same way earlier: tie it to the
+    # ones before them, and failing that to the ones after.
+    order = list(range(nearest, -1, -1)) + list(range(nearest + 1, len(spoken)))
+    for place in order:
+        at = spoken[place]
+        phrase = phrase_at(words, at)
+        if phrase is not None:
+            return phrase, round(float(time) - float(words[at].start), 3)
+    return None
+
+
+def anchored(
+    words: Sequence[ass_subtitles.Word], phrase: Any, offset: Any = 0.0,
+) -> Optional[float]:
+    """The moment an :func:`anchor` names, or ``None`` when its words are not
+    in the narration any more."""
+    start = ass_subtitles.find_phrase(words, str(phrase or ""))
+    if start is None:
+        return None
+    try:
+        return float(start) + float(offset or 0.0)
+    except (TypeError, ValueError):
+        return float(start)
+
+
+def hand_entries(task_dir: str) -> Optional[List[dict]]:
+    """The direction made by hand, or ``None`` when there is none and the
+    scene plan decides. A file that cannot be read is ignored, and said."""
+    path = os.path.join(task_dir, _DIRECTION_FILE)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError) as exc:
+        logger.warning(f"{_DIRECTION_FILE} cannot be read and is ignored: {exc}")
+        return None
+    return [entry for entry in saved or [] if isinstance(entry, dict)]
+
+
+def directs(task_dir: str, params: Optional[VideoParams]) -> bool:
+    """Whether this video has direction to place: its plan's, or by hand."""
+    return bool(hand_entries(task_dir)) or scene_plan.directed(
+        _plan_scenes(task_dir, params))
+
+
+def placed_entries(
+    entries: Sequence[dict], words: Sequence[ass_subtitles.Word],
+) -> List[Tuple[dict, Optional[float], Optional[float]]]:
+    """``(entry, start, end)`` for each entry made by hand. ``start`` is
+    ``None`` when its words are not said any more; ``end`` is ``None`` for
+    one that lands on a moment."""
+    found = []
+    for entry in entries:
+        start = anchored(words, entry.get("phrase"), entry.get("offset"))
+        end = None
+        if start is not None:
+            start = max(0.0, start)
+            if entry.get("kind") in HAND_SPANS:
+                end = anchored(words, entry.get("until"), entry.get("until_offset"))
+                if end is None or end <= start:
+                    start = end = None
+        found.append((entry, start, end))
+    return found
+
+
+def direct_by_hand(
+    entries: Sequence[dict], words: Sequence[ass_subtitles.Word], duration: float,
+    scenes: Sequence[dict] = (),
+) -> Direction:
+    """The direction made by hand, placed in time: what :func:`direct` gives
+    for a scene plan. The plan's cards and timeline strips are kept (cards
+    have their own file); its title, stats and sounds give way to these."""
+    planned = direct(scenes, words, duration)
+    found = Direction(
+        planned=planned.planned, cards=planned.cards, timelines=planned.timelines)
+    if not words:
+        return found
+    sound = setting("sound_design")
+    for entry, start, end in placed_entries(entries, words):
+        kind = str(entry.get("kind") or "")
+        if start is None:
+            logger.warning(
+                f"the {kind.replace('_', ' ')} made in the editor is not carried "
+                f"out: its words ({entry.get('phrase')!r}) are not in the "
+                "recording any more")
+            continue
+        if kind == "title":
+            if found.title is not None or not entry.get("text"):
+                continue
+            on_black = entry.get("on") == "black"
+            found.title = ass_subtitles.Title(
+                start, min(end, duration - 2.5), str(entry["text"]),
+                str(entry.get("tagline") or ""), on_black=on_black)
+            landing = start if on_black else start + 0.05
+            if sound and entry.get("score"):
+                if cold_open_score.possible(landing):
+                    found.score = (landing, [
+                        place[0] for place in ass_subtitles.locate_lines(
+                            words, [str(scene.get("narration") or "") for scene in scenes])
+                        if place is not None and place[0] < landing])
+                else:
+                    logger.warning(
+                        f"the cold-open score is left out: the title comes "
+                        f"{landing:.1f} seconds in, and a score needs "
+                        f"{cold_open_score.SHORTEST_SECONDS:g}")
+        elif kind == "stat":
+            if entry.get("figure"):
+                found.stats.append(ass_subtitles.Stat(
+                    start, min(end, duration - 2.5), str(entry["figure"]),
+                    str(entry.get("caption") or "")))
+        elif not sound:
+            continue
+        elif kind == "impact":
+            found.hits.append(start)
+        elif kind == "music_off":
+            found.music_off.append((start, end))
+        elif kind == "ambience" and entry.get("sound") in sound_design.BED_RMS_DB:
+            found.beds.setdefault(entry["sound"], []).append((start, end))
+    return _settled(found, duration)
+
+
+def seeded(direction: Direction, words: Sequence[ass_subtitles.Word]) -> List[dict]:
+    """A placed direction written the way one made by hand is kept: what
+    ``direction.json`` starts from when a plan's direction is first changed
+    in the editor. Cards and timeline strips are not in it."""
+    entries: List[dict] = []
+
+    def one(kind: str, start: float, end: Optional[float] = None, **more: Any) -> None:
+        tied = anchor(words, start)
+        until = anchor(words, end) if end is not None else None
+        if tied is None or (end is not None and until is None):
+            return
+        entry = {"id": f"plan-{len(entries) + 1}", "kind": kind,
+                 "phrase": tied[0], "offset": tied[1]}
+        if until is not None:
+            entry.update(until=until[0], until_offset=until[1])
+        entry.update(more)
+        entries.append(entry)
+
+    title = direction.title
+    if title is not None:
+        one("title", title.start, title.end, text=title.text, tagline=title.tagline,
+            on="black" if title.on_black else "picture", score=bool(direction.score))
+    for stat in direction.stats:
+        one("stat", stat.start, stat.end, figure=stat.figure, caption=stat.caption)
+    for at in direction.hits:
+        one("impact", at)
+    for start, end in direction.music_off:
+        one("music_off", start, end)
+    for kind in sorted(direction.beds):
+        for start, end in direction.beds[kind]:
+            one("ambience", start, end, sound=kind)
+    return entries
+
+
+def directed_as_made(
+    task_dir: str, params: Optional[VideoParams],
+    words: Sequence[ass_subtitles.Word], duration: float,
+) -> Direction:
+    """This video's direction placed in time: the one made by hand when
+    there is one, the scene plan's otherwise."""
+    scenes = _plan_scenes(task_dir, params)
+    entries = hand_entries(task_dir)
+    if entries is None:
+        return direct(scenes, words, duration)
+    return direct_by_hand(entries, words, duration, scenes)
+
+
+def hand_items(
+    task_dir: str, params: Optional[VideoParams],
+    words: Sequence[ass_subtitles.Word], duration: float,
+) -> List[dict]:
+    """The direction as things the editor can pick up and move: one for each
+    entry made by hand, or for each the plan places when none was. An entry
+    whose words are not said any more has no ``start``."""
+    entries = hand_entries(task_dir)
+    if entries is None:
+        entries = seeded(direct(_plan_scenes(task_dir, params), words, duration), words)
+    items = []
+    for entry, start, end in placed_entries(entries, words):
+        item = {key: value for key, value in entry.items()
+                if key not in ("phrase", "offset", "until", "until_offset")}
+        item["start"] = None if start is None else round(start, 3)
+        if entry.get("kind") in HAND_SPANS:
+            item["end"] = None if end is None else round(end, 3)
+        items.append(item)
+    return items
 
 
 def title_cards(
@@ -1035,7 +1286,7 @@ def waits_for_listening(
         return False
     if not (subtitle_path and os.path.exists(subtitle_path)):
         return False
-    directed = scene_plan.directed(_plan_scenes(task_dir, params))
+    directed = directs(task_dir, params)
     chosen = os.path.isfile(os.path.join(task_dir, _TITLE_CARDS_FILE))
     if not directed and not (
             chosen and _strict_captions(params, moviepy_subtitles(subtitle_path))):
@@ -1063,8 +1314,7 @@ def editor_direction(
     What the finished video will add and when, for the editor's preview. The
     same plan, word timings and :func:`direct` as the render.
     """
-    scenes = _plan_scenes(task_dir, params)
-    directed = scene_plan.directed(scenes)
+    directed = directs(task_dir, params)
     fade_out = setting("fade_out")
     duration = max(0.0, float(voice_seconds)) + (fade_out if fade_out > 0 else 0.3)
     heard = (
@@ -1075,7 +1325,7 @@ def editor_direction(
         params, subtitle_path, audio_path, task_dir, precise=directed, listen=heard)
     # 听过不等于用了：只有带导演项的分镜和逐词变色的字幕才照听到的时间摆。
     heard = heard and bool(words) and (directed or _strict_captions(params, cues))
-    direction = direct(scenes, words, duration)
+    direction = directed_as_made(task_dir, params, words, duration)
     cards = title_cards(
         task_dir, params, words, duration,
         planned=direction.cards if direction.planned else None, ask=False)
@@ -1092,6 +1342,10 @@ def editor_direction(
         top = top_captions and bool(direction.timelines)
     return {
         "planned": direction.planned,
+        # Made by hand in the editor: the plan's title, stats and sounds are
+        # not used any more. ``items`` is what the editor moves either way.
+        "by_hand": hand_entries(task_dir) is not None,
+        "items": hand_items(task_dir, params, words, duration),
         "timing": "recording" if heard else "estimate",
         "duration": round(duration, 3),
         "title": None if title is None else {
@@ -1325,11 +1579,12 @@ def render(
         # 分镜的导演项：先把每一段落到时间上，声音和画面都要用。
         timed = narration_words(
             params, subtitle_path, audio_path, output_dir,
-            precise=scene_plan.directed(_plan_scenes(output_dir, params)))
-        direction = direct(_plan_scenes(output_dir, params), timed[1], duration)
-        if direction.planned:
+            precise=directs(output_dir, params))
+        direction = directed_as_made(output_dir, params, timed[1], duration)
+        by_hand = hand_entries(output_dir) is not None
+        if direction.planned or by_hand:
             logger.info(
-                f"  ⑥ʹ direction from the scene plan: "
+                f"  ⑥ʹ direction {'made in the editor' if by_hand else 'from the scene plan'}: "
                 f"{'a title, ' if direction.title else ''}{len(direction.cards)} cards, "
                 f"{len(direction.hits)} impacts, music off {len(direction.music_off)} "
                 f"times, ambience under "

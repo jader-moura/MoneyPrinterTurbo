@@ -1664,6 +1664,51 @@ body {
 }
 .dir-hit:hover { background: #ffd67a; }
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
+/* The direction by hand: every piece is a clip that is picked up. */
+.dir-item { cursor: grab; touch-action: none; user-select: none; }
+.dir-item.dragging { cursor: grabbing; opacity: .8; z-index: 3; }
+.dir-item.selected { outline: 2px solid #fff; outline-offset: -1px; z-index: 2; }
+.dir-hit.dir-item.selected { outline-offset: 1px; }
+.dir-mark.dir-item { padding: 0 7px; }
+.dir-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+.dir-grip.left { left: 0; }
+.dir-grip.right { right: 0; }
+.dir-mark.dir-item:hover .dir-grip { background: rgba(255, 255, 255, .35); }
+.dir-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 250px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+}
+.dir-menu-head { padding: 5px 8px; font-size: 11px; color: var(--muted); }
+.dir-menu-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.dir-menu-row:hover { background: var(--panel-2); }
+.dir-menu-hint { color: var(--muted); font-size: 11px; }
+.dir-check { display: block; font-size: 12px; color: var(--muted); line-height: 1.4; }
 .dir-note {
   position: absolute;
   top: 5px;

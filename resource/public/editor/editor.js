@@ -50,6 +50,7 @@ const ui = {
   dirTlFirst: el("dir-tl-first"), dirTlLast: el("dir-tl-last"),
   dirTlDate: el("dir-tl-date"), dirTlLabel: el("dir-tl-label"),
   directionLane: el("direction-lane"), directionCell: el("direction-cell"),
+  addDirection: el("add-direction"), directionMenu: el("direction-menu"),
   yt: el("yt"), subsYt: el("subs-yt"), subsSafe: el("subs-safe"),
   captionPanel: el("caption-panel"), captionText: el("caption-text"),
   captionWhen: el("caption-when"), captionSave: el("caption-save"),
@@ -364,6 +365,7 @@ async function load(taskId) {
     state.selected = state.scenes.length ? 0 : -1;
     state.line = -1;
     state.card = null;
+    state.dirItem = null;
     state.playhead = 0;
     state.loadedClip = -1;
     ui.narration.src = data.audio_url || "";
@@ -3076,6 +3078,7 @@ function drawEditBar() {
   // 最后一段不能删：一条片子至少要有一段。
   ui.deleteScene.disabled = !ready || !picked || state.scenes.length < 2;
   ui.pace.disabled = !ready || !state.scenes.length;
+  ui.addDirection.disabled = !ready;
 }
 
 async function syncHistory() {
@@ -3177,6 +3180,7 @@ ui.pace.addEventListener("click", () => run("Matching the pictures to the narrat
   return "";
 }));
 ui.deleteScene.addEventListener("click", deleteSelected);
+initDirectionEditing();
 
 /** 这一下键盘是打给时间线的，还是打给一个输入框的。
     在框里打字时空格就是空格、Delete 就是删字——抢过来会毁掉用户正在写的
@@ -3204,7 +3208,10 @@ document.addEventListener("keydown", (event) => {
   else if (key === " ") {
     if (state.scenes.length) (state.playing ? stop() : play());
   } else if (key === "s") splitAtPlayhead();
-  else if (key === "Delete" || key === "Backspace") deleteSelected();
+  else if (key === "Delete" || key === "Backspace") {
+    // A piece of the direction that is open in the panel goes first.
+    if (!deleteSelectedDirection()) deleteSelected();
+  }
   // 一下 0.1 秒，按住 Shift 一下 1 秒。
   else if (key === "ArrowLeft") scrubTo(state.playhead - (event.shiftKey ? 1 : 0.1));
   else if (key === "ArrowRight") scrubTo(state.playhead + (event.shiftKey ? 1 : 0.1));
@@ -4587,6 +4594,7 @@ function drawVoice() {
       savePromptEdit();
       state.line = index;
       state.card = null;
+      state.dirItem = null;
       state.adding = false;
       drawInspector();
       markLine();
@@ -5458,6 +5466,7 @@ function drawInspector() {
   ui.inspBody.innerHTML = "";
   if (state.adding) { drawAddForm(); return; }
   if (state.card) { drawCardPanel(state.card); return; }
+  if (state.dirItem) { drawDirectionItemPanel(state.dirItem); return; }
   const line = selectedLine();
   if (line) { drawLinePanel(line); return; }
 
@@ -6071,6 +6080,7 @@ function startDrag(event) {
   // Clicking a picture takes the panel back from a narration line or a card.
   state.line = -1;
   state.card = null;
+  state.dirItem = null;
   markLine();
   drawInspector();
   markSelection();
@@ -6855,6 +6865,7 @@ function openCard(card, time) {
         subtitle: card.subtitle || "", moved: false }
     : { start: null, time: Math.max(0, Number(time) || 0), title: "",
         subtitle: "", moved: false };
+  state.dirItem = null;
   state.line = -1;
   state.adding = false;
   markLine();
@@ -7272,7 +7283,10 @@ function drawDirectionTrack() {
   const found = state.direction;
   const total = projectTotal();
   const ready = directionReady();
-  const show = !!found && total > 0 && (!!ready || !!found.note);
+  // A video that can be directed shows the track even with nothing on it:
+  // that is where the first piece goes.
+  const show = !!found && total > 0
+    && (!!ready || !!found.note || found.can_direct === true);
   lane.hidden = !show;
   ui.directionCell.hidden = !show;
   if (!show) return;
@@ -7281,8 +7295,8 @@ function drawDirectionTrack() {
   if (!ready) {
     const note = document.createElement("div");
     note.className = "dir-note" + (found.state === "off" ? " warn" : "");
-    note.textContent = found.note;
-    note.title = found.note;
+    note.textContent = found.note || DIRECTION_HINT;
+    note.title = note.textContent;
     note.style.width = Math.max(14, total * px - 2) + "px";
     lane.appendChild(note);
     ui.directionCell.textContent = "Direction";
@@ -7328,7 +7342,11 @@ function drawDirectionTrack() {
       lane.appendChild(date);
     }
   }
-  if (ready.title) {
+  // The title, the stats and the sounds are clips that can be picked up
+  // (editor-direction.js). A server that does not send them yet gets the
+  // marks below, which can only be looked at.
+  const byHand = drawDirectionItems(lane, ready, px);
+  if (!byHand && ready.title) {
     span("title", "row-a", ready.title.start, ready.title.end,
       ready.title.text, `Title: ${ready.title.text}`);
   }
@@ -7340,20 +7358,20 @@ function drawDirectionTrack() {
       !!state.card && state.card.start !== null
         && Math.abs(state.card.start - card.start) < 0.01);
   }
-  for (const stat of ready.stats || []) {
+  for (const stat of (!byHand && ready.stats) || []) {
     span("stat", "row-a", stat.start, stat.end, stat.figure,
       `Stat: ${stat.figure}${stat.caption ? " — " + stat.caption : ""}`);
   }
-  for (const [start, end] of ready.music_off || []) {
+  for (const [start, end] of (!byHand && ready.music_off) || []) {
     span("music-off", "row-b", start, end, "music off",
       "The music fades out before this and comes back after it");
   }
-  for (const bed of ready.beds || []) {
+  for (const bed of (!byHand && ready.beds) || []) {
     for (const [start, end] of bed.windows || []) {
       span("bed", "row-b", start, end, bed.kind, `Ambience: ${bed.kind}`);
     }
   }
-  for (const at of ready.hits || []) {
+  for (const at of (!byHand && ready.hits) || []) {
     const hit = document.createElement("div");
     hit.className = "dir-hit";
     hit.style.left = at * px + "px";

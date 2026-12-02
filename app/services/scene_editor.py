@@ -1881,6 +1881,9 @@ def _step_history(task_id: str, direction: str) -> dict:
             extra["audio_stale"] = True
         with edit_history.paused():
             scene_manifest.save_scenes(task_id, restored, **extra)
+        # The direction made by hand and the title cards are files beside
+        # the scene list; a step remembers them too.
+        edit_history.restore_files(task_id, wanted)
         return {
             "scenes": scene_manifest.load(task_id)["scenes"],
             "label": str(wanted.get("label") or ""),

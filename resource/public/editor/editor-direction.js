@@ -1,0 +1,486 @@
+"use strict";
+
+/* ---------- the direction, by hand ----------
+
+   The Direction track used to be something to look at: the title, the stats,
+   the impacts and the stretches of ambience or of no music all came from the
+   scene plan, and changing one meant writing a file and running a script.
+   Here each of them is a clip on that track, as in any editor: drag it to
+   move it, drag an end to stretch it, click it to reword it, Delete to take
+   it out, and "+ Direction" to add one at the playhead.
+
+   Nothing is kept as a number of seconds. The server ties each piece to the
+   words the narration says where it was dropped (see direction_items.py) and
+   answers every change with the whole direction, placed again, which is what
+   gets drawn. So a piece dropped between two words may settle a hair away
+   from the pointer; it is then where the render will put it.
+
+   This file is loaded before editor.js and only declares functions: `ui`,
+   `state`, `call`, `say` and the rest are editor.js's, used when called.
+   Title cards keep their own panel there (openCard); the menu here opens it. */
+
+const DIRECTION_HINT = "Nothing directed yet. \"+ Direction\" adds a title, "
+  + "a stat, an impact, ambience or a stretch without music at the playhead.";
+/* Most letters each takes. The server checks the same numbers. */
+const DIRECTION_CHARS = { text: 40, tagline: 60, figure: 16, caption: 48 };
+/* The shortest a piece that lasts can be dragged to, in seconds. */
+const DIRECTION_SHORTEST = 1;
+/* A pointer that moved less than this many pixels clicked; it did not drag. */
+const DIRECTION_SLOP = 3;
+
+const DIRECTION_KINDS = {
+  title: { name: "Title", row: "row-a", css: "title", lasts: true },
+  stat: { name: "Stat", row: "row-a", css: "stat", lasts: true },
+  impact: { name: "Impact", lasts: false },
+  music_off: { name: "Music off", row: "row-b", css: "music-off", lasts: true },
+  ambience: { name: "Ambience", row: "row-b", css: "bed", lasts: true },
+};
+
+/* What "+ Direction" offers. A title card is the one piece that is not an
+   item of direction.json: it has its own file, and its own panel. */
+const DIRECTION_MENU = [
+  { label: "Title", hint: "the video's name, once", kind: "title" },
+  { label: "Title card", hint: "a date or a place, top left", card: true },
+  { label: "Stat", hint: "a figure and what it counts", kind: "stat" },
+  { label: "Impact", hint: "one low hit", kind: "impact" },
+  { label: "Music off", hint: "the music drops out", kind: "music_off" },
+  { label: "Ambience: wind", hint: "wind under the picture", kind: "ambience", sound: "wind" },
+  { label: "Ambience: room", hint: "room tone under the picture", kind: "ambience", sound: "room" },
+];
+
+function directionItemsPath(id) {
+  return `/tasks/${encodeURIComponent(state.taskId)}/direction/items`
+    + (id ? `/${encodeURIComponent(id)}` : "");
+}
+
+/** Why direction cannot be added to this video right now; "" when it can. */
+function directionBlocked() {
+  if (!canEdit()) return "Wait for the video to finish what it is doing.";
+  const found = state.direction;
+  if (!found) return "The direction is still loading.";
+  if (found.state === "listening") {
+    return "The narration is being timed. Direction can be added when that is done.";
+  }
+  if (found.cannot_direct) return found.cannot_direct;
+  if (found.can_direct === false) return found.note || "This video cannot be directed.";
+  return "";
+}
+
+function directionItemLabel(item) {
+  if (item.kind === "title") return item.text || "title";
+  if (item.kind === "stat") return item.figure || "stat";
+  if (item.kind === "music_off") return "music off";
+  if (item.kind === "ambience") return item.sound || "ambience";
+  return "impact";
+}
+
+function directionItemTip(item) {
+  const kind = DIRECTION_KINDS[item.kind];
+  const said = item.kind === "title"
+    ? `: ${item.text}${item.tagline ? " — " + item.tagline : ""}`
+    : item.kind === "stat"
+      ? `: ${item.figure}${item.caption ? " — " + item.caption : ""}`
+      : item.kind === "ambience" ? `: ${item.sound}` : "";
+  const when = kind.lasts ? `${fmt(item.start)}–${fmt(item.end)}` : fmt(item.start);
+  return `${kind.name}${said} · ${when}\n`
+    + (kind.lasts ? "Drag to move it, drag an end to stretch it" : "Drag to move it")
+    + ", click to change it.";
+}
+
+/** Draw the pieces made by hand (or the ones the scene plan places, which
+    become the file on the first change) on the Direction track. Returns
+    false when the server did not send them, so the caller draws the old,
+    look-only marks instead. */
+function drawDirectionItems(lane, ready, px) {
+  if (!Array.isArray(ready.items)) return false;
+  const chosen = state.dirItem ? state.dirItem.id : "";
+  for (const item of ready.items) {
+    const kind = DIRECTION_KINDS[item.kind];
+    if (!kind || item.start === null || item.start === undefined) continue;
+    const mark = document.createElement("div");
+    mark.dataset.item = item.id;
+    mark.title = directionItemTip(item);
+    mark.style.left = item.start * px + "px";
+    if (kind.lasts) {
+      mark.className = `dir-mark dir-item ${kind.css} ${kind.row}`;
+      mark.style.width = Math.max(6, (item.end - item.start) * px) + "px";
+      mark.textContent = directionItemLabel(item);
+      for (const side of ["left", "right"]) {
+        const grip = document.createElement("span");
+        grip.className = `dir-grip ${side}`;
+        grip.addEventListener("pointerdown",
+          (event) => startDirectionDrag(event, item, side === "left" ? "start" : "end"));
+        mark.appendChild(grip);
+      }
+    } else {
+      mark.className = "dir-hit dir-item";
+    }
+    mark.classList.toggle("selected", item.id === chosen);
+    mark.addEventListener("pointerdown", (event) => startDirectionDrag(event, item, "move"));
+    lane.appendChild(mark);
+  }
+  return true;
+}
+
+/** Move a piece (`mode` "move"), or one of its ends ("start", "end"), with
+    the pointer. The mark follows the pointer; the server is asked once, on
+    release. A press that does not move selects the piece. */
+function startDirectionDrag(event, item, mode) {
+  if (event.button !== 0) return;
+  event.stopPropagation();
+  event.preventDefault();
+  const mark = event.currentTarget.closest(".dir-item");
+  const kind = DIRECTION_KINDS[item.kind];
+  const px = state.pxPerSecond;
+  const total = projectTotal();
+  const startX = event.clientX;
+  const length = kind.lasts ? item.end - item.start : 0;
+  let start = item.start;
+  let end = kind.lasts ? item.end : item.start;
+  let dragged = false;
+  let refused = "";
+
+  const onMove = (move) => {
+    const by = move.clientX - startX;
+    if (!dragged && Math.abs(by) < DIRECTION_SLOP) return;
+    if (!dragged) refused = directionBlocked();
+    if (refused) return;
+    dragged = true;
+    const seconds = by / px;
+    if (mode === "move") {
+      start = Math.max(0, Math.min(total - length, item.start + seconds));
+      end = start + length;
+    } else if (mode === "start") {
+      start = Math.max(0, Math.min(item.end - DIRECTION_SHORTEST, item.start + seconds));
+    } else {
+      end = Math.max(item.start + DIRECTION_SHORTEST, Math.min(total, item.end + seconds));
+    }
+    mark.classList.add("dragging");
+    mark.style.left = start * px + "px";
+    if (kind.lasts) mark.style.width = Math.max(6, (end - start) * px) + "px";
+  };
+
+  const onUp = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    if (!dragged) {
+      if (refused) say(refused, "warn");
+      openDirectionItem(item);
+      scrubTo(item.start);
+      return;
+    }
+    const body = {};
+    if (mode !== "end") body.time = Number(start.toFixed(3));
+    // A moved piece keeps its length on the server; an end is sent only when
+    // an end was dragged.
+    if (mode !== "move") body.end = Number(end.toFixed(3));
+    changeDirectionItem(item.id, body, "");
+  };
+
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+}
+
+/** The piece with this id as the direction now has it, or null. */
+function directionItem(id) {
+  const found = state.direction;
+  return ((found && found.items) || []).find((one) => one.id === id) || null;
+}
+
+/** Open the panel on a piece of the direction. */
+function openDirectionItem(item) {
+  savePromptEdit();
+  state.dirItem = { ...item, fresh: false };
+  state.card = null;
+  state.line = -1;
+  state.adding = false;
+  markLine();
+  drawInspector();
+  drawDirectionTrack();
+}
+
+function closeDirectionItem() {
+  state.dirItem = null;
+  drawInspector();
+  drawDirectionTrack();
+}
+
+/** Take what the server answered and keep the panel on the same piece. */
+function shownDirection(found, id) {
+  showDirection(found);
+  const placed = id ? directionItem(id) : null;
+  if (placed) {
+    state.dirItem = { ...placed, fresh: false };
+  } else if (state.dirItem && (!id || state.dirItem.id === id)) {
+    state.dirItem = null;
+  }
+  drawInspector();
+  drawDirectionTrack();
+}
+
+async function changeDirectionItem(id, body, said) {
+  try {
+    shownDirection(await call("PUT", directionItemsPath(id), body), id);
+    if (said) say(said);
+  } catch (error) {
+    // The mark was left where the pointer dropped it: put it back.
+    drawDirectionTrack();
+    say(String(error.message || error), "error");
+  }
+}
+
+async function addDirectionItem(body) {
+  const before = new Set(((state.direction && state.direction.items) || [])
+    .map((one) => one.id));
+  try {
+    const found = await call("POST", directionItemsPath(), body);
+    const made = ((found && found.items) || []).find((one) => !before.has(one.id));
+    shownDirection(found, made ? made.id : "");
+    say(found && found.state === "listening"
+      ? "Added. The narration is being timed to place it; it shows in a few minutes."
+      : "Added. It is in the finished video when it is rendered.");
+  } catch (error) {
+    say(String(error.message || error), "error");
+  }
+}
+
+async function deleteDirectionItem(id) {
+  try {
+    const found = await call("DELETE", directionItemsPath(id));
+    state.dirItem = null;
+    shownDirection(found, "");
+    say("Deleted. Ctrl+Z brings it back.");
+  } catch (error) {
+    say(String(error.message || error), "error");
+  }
+}
+
+/** Delete whichever piece of direction the panel is on. Returns false when
+    it is on none, so the key goes to the selected scene instead. */
+function deleteSelectedDirection() {
+  if (state.dirItem && !state.dirItem.fresh) {
+    deleteDirectionItem(state.dirItem.id);
+    return true;
+  }
+  if (state.card && state.card.start !== null) {
+    deleteCard(state.card);
+    return true;
+  }
+  return false;
+}
+
+/** "+ Direction" chose this: add it at the playhead. The ones with words
+    open the panel first, since they cannot be added empty. */
+function newDirectionItem(choice) {
+  closeDirectionMenu();
+  const blocked = directionBlocked();
+  if (blocked) { say(blocked, "warn"); return; }
+  const at = Math.max(0, state.playhead);
+  if (choice.card) { openCard(null, at); return; }
+  if (choice.kind === "title" || choice.kind === "stat") {
+    const existing = choice.kind === "title"
+      && ((state.direction && state.direction.items) || []).find((one) => one.kind === "title");
+    if (existing) {
+      openDirectionItem(existing);
+      say("This video already has a title. Change it here.", "warn");
+      return;
+    }
+    savePromptEdit();
+    state.dirItem = {
+      id: "", kind: choice.kind, fresh: true, start: at, end: null,
+      text: "", tagline: "", on: "picture", score: false, figure: "", caption: "",
+    };
+    state.card = null;
+    state.line = -1;
+    state.adding = false;
+    markLine();
+    drawInspector();
+    drawDirectionTrack();
+    return;
+  }
+  const body = { kind: choice.kind, time: Number(at.toFixed(3)) };
+  if (choice.sound) body.sound = choice.sound;
+  addDirectionItem(body);
+}
+
+function saveDirectionItem(item) {
+  const body = item.kind === "title"
+    ? { text: item.text, tagline: item.tagline, on: item.on, score: !!item.score }
+    : item.kind === "stat" ? { figure: item.figure, caption: item.caption }
+      : item.kind === "ambience" ? { sound: item.sound } : {};
+  if (item.fresh) {
+    addDirectionItem({ ...body, kind: item.kind, time: Number(item.start.toFixed(3)) });
+  } else {
+    changeDirectionItem(item.id, body, "Saved.");
+  }
+}
+
+function drawDirectionItemPanel(item) {
+  const kind = DIRECTION_KINDS[item.kind];
+  ui.inspTitle.textContent = item.fresh ? `New ${kind.name.toLowerCase()}` : kind.name;
+  let save = null;
+  const complete = () => (item.kind === "title" ? !!item.text.trim()
+    : item.kind === "stat" ? !!item.figure.trim() : true);
+
+  const says = inspectorGroup(item.kind === "ambience" ? "What is heard" : "What it says");
+  const field = (label, key, hint) => {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const caption = document.createElement("label");
+    caption.textContent = label;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = DIRECTION_CHARS[key];
+    input.value = item[key] || "";
+    input.placeholder = hint;
+    input.addEventListener("input", () => {
+      item[key] = input.value;
+      if (save) save.disabled = !complete();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && complete()) saveDirectionItem(item);
+    });
+    wrap.append(caption, input);
+    says.appendChild(wrap);
+    return input;
+  };
+  const choice = (label, key, options) => {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const caption = document.createElement("label");
+    caption.textContent = label;
+    const select = document.createElement("select");
+    for (const [value, text] of options) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.appendChild(option);
+    }
+    select.value = String(item[key]);
+    select.addEventListener("change", () => { item[key] = select.value; });
+    wrap.append(caption, select);
+    says.appendChild(wrap);
+  };
+
+  let first = null;
+  if (item.kind === "title") {
+    first = field("Title", "text", "The Cadaver Synod");
+    field("Tagline (optional)", "tagline", "Rome, 897");
+    choice("Shown", "on", [
+      ["picture", "Over the picture, darkened"],
+      ["black", "Alone on a black frame"],
+    ]);
+    const scored = document.createElement("label");
+    scored.className = "dir-check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !!item.score;
+    box.addEventListener("change", () => { item.score = box.checked; });
+    scored.append(box, document.createTextNode(
+      " Cold-open score: music made for this video from the first frame up "
+      + "to the title (the title must come at least 12 seconds in)"));
+    says.appendChild(scored);
+  } else if (item.kind === "stat") {
+    first = field("Figure", "figure", "7 bodies");
+    field("What it counts (optional)", "caption", "found in her garden in three days");
+  } else if (item.kind === "ambience") {
+    choice("Sound", "sound", [["wind", "Wind"], ["room", "Room tone"]]);
+  } else {
+    const what = document.createElement("p");
+    what.className = "hint";
+    what.textContent = item.kind === "impact"
+      ? "One low hit, landing exactly here."
+      : "The music fades out a moment before this stretch and comes back after it.";
+    says.appendChild(what);
+  }
+  ui.inspBody.appendChild(says);
+
+  const when = inspectorGroup("When");
+  const at = document.createElement("p");
+  at.className = "hint";
+  at.textContent = (kind.lasts && item.end !== null
+    ? `From ${fmt(item.start)} to ${fmt(item.end)}.` : `At ${fmt(item.start)}.`)
+    + " It is tied to the words said there and follows them if the narration "
+    + "changes. Drag it on the Direction track to move it"
+    + (kind.lasts ? ", or drag one of its ends to stretch it." : ".");
+  when.appendChild(at);
+  const moves = document.createElement("div");
+  moves.className = "row";
+  moves.append(button("Put it at the playhead", "small", () => {
+    const time = Number(Math.max(0, state.playhead).toFixed(3));
+    if (item.fresh) { item.start = time; drawInspector(); return; }
+    changeDirectionItem(item.id, { time }, "");
+  }));
+  if (kind.lasts && !item.fresh) {
+    moves.append(button("End it at the playhead", "small", () => {
+      changeDirectionItem(item.id, { end: Number(state.playhead.toFixed(3)) }, "");
+    }));
+  }
+  when.appendChild(moves);
+  ui.inspBody.appendChild(when);
+
+  const row = document.createElement("div");
+  row.className = "row";
+  if (item.fresh || item.kind !== "impact" && item.kind !== "music_off") {
+    save = button(item.fresh ? `Add the ${kind.name.toLowerCase()}` : "Save", "small",
+      () => saveDirectionItem(item));
+    save.disabled = !complete();
+    row.append(save);
+  }
+  if (!item.fresh) {
+    row.append(button("Delete", "small", () => deleteDirectionItem(item.id)));
+  }
+  row.append(button("Back to the scene", "small", closeDirectionItem));
+  ui.inspBody.appendChild(row);
+  if (item.fresh && first) first.focus();
+}
+
+/* ---------- the "+ Direction" menu ---------- */
+
+function closeDirectionMenu() {
+  ui.directionMenu.hidden = true;
+}
+
+function toggleDirectionMenu() {
+  const menu = ui.directionMenu;
+  if (!menu.hidden) { closeDirectionMenu(); return; }
+  const blocked = directionBlocked();
+  if (blocked) { say(blocked, "warn"); return; }
+  menu.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "dir-menu-head";
+  head.textContent = `Add at ${fmt(Math.max(0, state.playhead))}`;
+  menu.appendChild(head);
+  for (const choice of DIRECTION_MENU) {
+    const row = document.createElement("button");
+    row.className = "dir-menu-row";
+    const name = document.createElement("span");
+    name.textContent = choice.label;
+    const hint = document.createElement("span");
+    hint.className = "dir-menu-hint";
+    hint.textContent = choice.hint;
+    row.append(name, hint);
+    row.addEventListener("click", () => newDirectionItem(choice));
+    menu.appendChild(row);
+  }
+  const box = ui.addDirection.getBoundingClientRect();
+  menu.style.left = box.left + "px";
+  menu.style.bottom = (window.innerHeight - box.top + 4) + "px";
+  menu.hidden = false;
+}
+
+/** Called once by editor.js when its `ui` is ready. */
+function initDirectionEditing() {
+  ui.addDirection.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleDirectionMenu();
+  });
+  document.addEventListener("click", (event) => {
+    if (!ui.directionMenu.hidden && !ui.directionMenu.contains(event.target)) {
+      closeDirectionMenu();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeDirectionMenu();
+  });
+}

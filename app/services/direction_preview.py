@@ -128,22 +128,46 @@ def describe(task_id: str) -> dict:
     * ``listening`` —— 正在后台听配音，过一会儿再问；
     * ``ready`` —— 其余各项就是成片里的位置。
     """
+    found = _described(task_id)
+    # Whether direction can be added in the editor, and why not when it
+    # cannot: the editor offers it on every video, directed or not.
+    found.setdefault("can_direct", not found.get("cannot_direct"))
+    found.setdefault("cannot_direct", "")
+    return found
+
+
+def _described(task_id: str) -> dict:
     params = scene_editor.load_params(task_id)
     task_dir = utils.task_dir(task_id)
-    directed = scene_plan.directed(finishing._plan_scenes(task_dir, params))
+    directed = finishing.directs(task_dir, params)
     try:
         finished = finishing.wanted(params)
     except finishing.FinishError as exc:
-        return _nothing(str(exc), "off")
+        return {**_nothing(str(exc), "off"), "cannot_direct": str(exc)}
     if not finished:
+        why = ("This video has no Finish look, so the render adds no direction. "
+               "Choose a Finish look first.")
         if directed:
-            return _nothing(
+            return {**_nothing(
                 "The scene plan directs a title, cards or sound, but this video "
-                "has no Finish look, so the render will not add them.", "off")
-        return _nothing()
+                "has no Finish look, so the render will not add them.", "off"),
+                "cannot_direct": why}
+        return {**_nothing(), "cannot_direct": why}
     audio, subtitle, seconds = _files(task_id)
+    unspoken = ("Record the narration first: direction is placed on the words "
+                "it says.")
     if not audio:
-        return _nothing("Record the narration to see the direction." if directed else "")
+        return {**_nothing(
+            "Record the narration to see the direction." if directed else ""),
+            "cannot_direct": unspoken}
+    found = _placed(task_id, params, task_dir, directed, audio, subtitle, seconds)
+    if not subtitle:
+        found["cannot_direct"] = unspoken
+    return found
+
+
+def _placed(task_id: str, params, task_dir: str, directed: bool, audio: str,
+            subtitle: str, seconds: float) -> dict:
 
     reason = _gave_up(task_id, audio)
     if not reason and finishing.waits_for_listening(params, subtitle, audio, task_dir):
@@ -155,17 +179,25 @@ def describe(task_id: str) -> dict:
     found = finishing.editor_direction(params, subtitle, audio, task_dir, seconds)
     shown = (
         found["title"] or found["cards"] or found["hits"]
-        or found["music_off"] or found["beds"]
+        or found["music_off"] or found["beds"] or found["stats"]
+        or found["timelines"]
     )
-    if not shown:
+    lost = sum(1 for item in found["items"] if item["start"] is None)
+    if not shown and not found["items"]:
         if directed:
             return _nothing(
                 "The scene plan has direction, but none of it could be placed: "
                 "its narration lines are not in the recording.", "off")
         return _nothing()
     note = ""
-    if found["timing"] == "estimate" and directed:
+    if lost:
         note = (
+            f"{lost} piece{'' if lost == 1 else 's'} of the direction "
+            f"{'is' if lost == 1 else 'are'} not shown: the words "
+            f"{'it was' if lost == 1 else 'they were'} on are not in the "
+            "narration any more. ")
+    if found["timing"] == "estimate" and directed:
+        note += (
             "Placed from the subtitle timings, which can be up to two seconds "
             "off" + (f" ({reason})." if reason else ".")
         )
@@ -276,6 +308,12 @@ def redirect(task_id: str, text: str) -> str:
         lines.append(
             f"{finishing._TITLE_CARDS_FILE} in the video's folder decides the "
             "cards and overrides the ones written here - delete it to use these"
+        )
+    if finishing.hand_entries(task_dir) is not None:
+        lines.append(
+            f"{finishing._DIRECTION_FILE} in the video's folder was made in the "
+            "editor and decides the title, the stats and the sounds, so the ones "
+            "written here are not used - delete it to use these"
         )
     lines.append(
         "saved. The editor shows it on the Direction track; the finished video "

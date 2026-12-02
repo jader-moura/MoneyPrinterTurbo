@@ -108,8 +108,50 @@ def _audio_mark(payload: dict) -> str:
         return os.path.basename(path)
 
 
-def snapshot(payload: dict, scenes: list, label: str = "") -> dict:
-    return {
+#: Files of the video's folder that are part of the edit and are not in the
+#: scene list: the direction made by hand in the editor, and its title cards.
+#: A step remembers what each held (``None`` = it was not there).
+FILES = ("direction.json", "title-cards.json")
+
+
+def _files(task_id: str) -> dict:
+    kept: dict = {}
+    for name in FILES:
+        try:
+            with open(os.path.join(utils.task_dir(), str(task_id), name),
+                      encoding="utf-8") as handle:
+                kept[name] = handle.read()
+        except (OSError, ValueError):
+            kept[name] = None
+    return kept
+
+
+def restore_files(task_id: str, taken: dict) -> None:
+    """Puts the direction files back as a step remembers them. A step taken
+    before they were remembered leaves them alone."""
+    kept = taken.get("files")
+    if not isinstance(kept, dict):
+        return
+    folder = os.path.join(utils.task_dir(), str(task_id))
+    for name in FILES:
+        if name not in kept:
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if kept[name] is None:
+                if os.path.isfile(path):
+                    os.remove(path)
+            else:
+                temp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+                with open(temp, "w", encoding="utf-8") as handle:
+                    handle.write(str(kept[name]))
+                os.replace(temp, path)
+        except OSError as exc:
+            logger.warning(f"could not put {name} of {task_id} back: {exc}")
+
+
+def snapshot(payload: dict, scenes: list, label: str = "", task_id: str = "") -> dict:
+    taken = {
         "label": label,
         "at": round(time.time(), 3),
         "scenes": _plain(scenes),
@@ -117,6 +159,9 @@ def snapshot(payload: dict, scenes: list, label: str = "") -> dict:
         "audio_stale": bool(payload.get("audio_stale")),
         "audio": _audio_mark(payload),
     }
+    if task_id:
+        taken["files"] = _files(task_id)
+    return taken
 
 
 def describe_change(before: list, after: list) -> str:
@@ -266,9 +311,22 @@ def note(task_id: str, payload: dict, before: list, after: list) -> None:
         return
     label = getattr(_local, "label", "") or describe_change(old, new)
     data = _read(task_id)
-    data["undo"].append(snapshot(payload, before, label))
+    data["undo"].append(snapshot(payload, before, label, task_id))
     data["undo"] = data["undo"][-LIMIT:]
     # 改了新的东西，"重做"那一支就作废了。
+    data["redo"] = []
+    _write(task_id, data)
+
+
+def mark(task_id: str, payload: dict, scenes: list, label: str) -> None:
+    """One of the direction files (:data:`FILES`) is about to be written: the
+    video as it is now goes on the undo stack. Those files do not pass
+    through ``save_scenes``, so the edit says so itself."""
+    if getattr(_local, "paused", False):
+        return
+    data = _read(task_id)
+    data["undo"].append(snapshot(payload, scenes, label, task_id))
+    data["undo"] = data["undo"][-LIMIT:]
     data["redo"] = []
     _write(task_id, data)
 
@@ -294,7 +352,7 @@ def step(task_id: str, direction: str, payload: dict, scenes: list) -> Optional[
     if not data[source]:
         return None
     wanted = data[source].pop()
-    data[target].append(snapshot(payload, scenes, wanted.get("label", "")))
+    data[target].append(snapshot(payload, scenes, wanted.get("label", ""), task_id))
     data[target] = data[target][-LIMIT:]
     _write(task_id, data)
     return wanted

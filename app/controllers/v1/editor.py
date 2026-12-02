@@ -49,6 +49,7 @@ from app.models.schema import (
     SubtitleEditRequest,
     SubtitleStyleRequest,
     TitleCardRequest,
+    DirectionItemRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
     PublishSceneThumbnailRequest,
@@ -78,6 +79,7 @@ from app.controllers.manager.base_manager import TaskQueueFullError
 from app.services import bgm as bgm_service
 from app.services import transition_sound as transition_sound_service
 from app.services import app_settings
+from app.services import direction_items
 from app.services import direction_preview
 from app.services import narration_retake
 from app.services import title_cards
@@ -1162,6 +1164,76 @@ def delete_title_card(
     _require_task(task_id, request_id)
     data = _handle(
         task_id, request_id, lambda: title_cards.remove(task_id, start)
+    )
+    return utils.get_response(200, data)
+
+
+def _item_fields(body: DirectionItemRequest) -> dict:
+    return {
+        "text": body.text, "tagline": body.tagline, "on": body.on,
+        "score": body.score, "figure": body.figure, "caption": body.caption,
+        "sound": body.sound,
+    }
+
+
+@router.post(
+    "/tasks/{task_id}/direction/items",
+    summary="Add a title, a stat, an impact, a music dropout or ambience",
+)
+def add_direction_item(
+    request: Request,
+    body: DirectionItemRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    """The piece is tied to the words the narration says at ``time``, so it
+    stays on them when the narration around it changes. Works on any video
+    with a Finish look, made from a scene plan or not. Answers with the
+    direction as the editor shows it."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(
+        task_id, request_id,
+        lambda: direction_items.add(
+            task_id, body.kind, body.time, body.end, **_item_fields(body)),
+    )
+    return utils.get_response(200, data)
+
+
+@router.put(
+    "/tasks/{task_id}/direction/items/{item_id}",
+    summary="Reword a piece of direction, move it or stretch it",
+)
+def change_direction_item(
+    request: Request,
+    body: DirectionItemRequest,
+    task_id: str = Path(..., description="Task ID"),
+    item_id: str = Path(..., description="The piece's id, from GET /direction"),
+):
+    """``time`` moves it onto the words said then (one that lasts keeps its
+    length); ``end`` stretches it. The other fields reword it."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(
+        task_id, request_id,
+        lambda: direction_items.change(
+            task_id, item_id, body.time, body.end, **_item_fields(body)),
+    )
+    return utils.get_response(200, data)
+
+
+@router.delete(
+    "/tasks/{task_id}/direction/items/{item_id}",
+    summary="Take a piece of direction out",
+)
+def delete_direction_item(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    item_id: str = Path(..., description="The piece's id, from GET /direction"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(
+        task_id, request_id, lambda: direction_items.remove(task_id, item_id)
     )
     return utils.get_response(200, data)
 

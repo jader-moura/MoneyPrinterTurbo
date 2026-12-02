@@ -786,6 +786,12 @@
     title="Delete the selected scene (Delete)">Delete</button>
   <button id="pace" class="btn small" disabled
     title="Hold every picture for exactly as long as its narration line is spoken, so each picture is on screen while its own line is read. New videos start this way; use this after moving or deleting scenes.">Match narration</button>
+  <span class="sep"></span>
+  <!-- The direction, by hand: a title, a title card, a stat, an impact,
+       ambience or a stretch without music, added at the playhead. Each then
+       sits on the Direction track, where it is dragged and stretched. -->
+  <button id="add-direction" class="btn small" disabled
+    title="Add a title, a title card, a stat, an impact, ambience or a stretch without music at the playhead. On the Direction track: drag one to move it, drag an end to stretch it, click it to change it.">+ Direction</button>
   <span class="spacer"></span>
   <span class="keys">Space play · ← → move · ↑ ↓ scene · S split ·
     Del delete · Ctrl+Z undo</span>
@@ -823,6 +829,9 @@
 <audio id="narration"></audio>
 <!-- 预览时跟着旁白一起放的那一条配乐。循环，因为曲子通常比片子短。 -->
 <audio id="music-bed" loop></audio>
+<div id="direction-menu" class="dir-menu" hidden></div>
+<!-- Only declares functions, used by editor.js: it has to come first. -->
+<script src="editor-direction.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

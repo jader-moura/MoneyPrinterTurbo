@@ -1147,6 +1147,26 @@ class TitleCardRequest(BaseModel):
     subtitle: Optional[str] = None
 
 
+class DirectionItemRequest(BaseModel):
+    """A piece of direction made or changed in the editor: a title, a stat,
+    an impact, a stretch with the music out or with ambience under it.
+
+    ``time`` is where it goes (or is moved to) and ``end`` where one that
+    lasts stops, both in seconds. Only the fields sent are changed.
+    """
+
+    kind: Optional[str] = None
+    time: Optional[float] = None
+    end: Optional[float] = None
+    text: Optional[str] = None
+    tagline: Optional[str] = None
+    on: Optional[str] = None
+    score: Optional[bool] = None
+    figure: Optional[str] = None
+    caption: Optional[str] = None
+    sound: Optional[str] = None
+
+
 class SubtitleEditRequest(BaseModel):
     """改一条字幕的文字。时间轴和配音都不动。"""
 
