@@ -34,6 +34,9 @@ const DIRECTION_KINDS = {
   impact: { name: "Impact", lasts: false },
   music_off: { name: "Music off", row: "row-b", css: "music-off", lasts: true },
   ambience: { name: "Ambience", row: "row-b", css: "bed", lasts: true },
+  // A sound from the catalogue (editor-audio.js). It is put by its point: a
+  // riser ends there, a boom starts there. The clip shows its whole length.
+  effect: { name: "Sound effect", row: "row-c", css: "sfx", lasts: false },
 };
 
 /* What "+ Direction" offers. A title card is the one piece that is not an
@@ -43,6 +46,7 @@ const DIRECTION_MENU = [
   { label: "Title card", hint: "a date or a place, top left", card: true },
   { label: "Stat", hint: "a figure and what it counts", kind: "stat" },
   { label: "Impact", hint: "one low hit", kind: "impact" },
+  { label: "Sound effect…", hint: "whoosh, riser, heartbeat…", kind: "effect" },
   { label: "Music off", hint: "the music drops out", kind: "music_off" },
   { label: "Ambience: wind", hint: "wind under the picture", kind: "ambience", sound: "wind" },
   { label: "Ambience: room", hint: "room tone under the picture", kind: "ambience", sound: "room" },
@@ -71,6 +75,7 @@ function directionItemLabel(item) {
   if (item.kind === "stat") return item.figure || "stat";
   if (item.kind === "music_off") return "music off";
   if (item.kind === "ambience") return item.sound || "ambience";
+  if (item.kind === "effect") return item.label || "sound";
   return "impact";
 }
 
@@ -80,7 +85,8 @@ function directionItemTip(item) {
     ? `: ${item.text}${item.tagline ? " — " + item.tagline : ""}`
     : item.kind === "stat"
       ? `: ${item.figure}${item.caption ? " — " + item.caption : ""}`
-      : item.kind === "ambience" ? `: ${item.sound}` : "";
+      : item.kind === "ambience" ? `: ${item.sound}`
+        : item.kind === "effect" ? `: ${item.label || ""}` : "";
   const when = kind.lasts ? `${fmt(item.start)}–${fmt(item.end)}` : fmt(item.start);
   return `${kind.name}${said} · ${when}\n`
     + (kind.lasts ? "Drag to move it, drag an end to stretch it" : "Drag to move it")
@@ -112,6 +118,20 @@ function drawDirectionItems(lane, ready, px) {
           (event) => startDirectionDrag(event, item, side === "left" ? "start" : "end"));
         mark.appendChild(grip);
       }
+    } else if (item.kind === "effect") {
+      // As long as the sound is, starting before its point by as much as
+      // the sound leads up to it. A tick marks the point.
+      const lead = Number(item.lands) || 0;
+      mark.className = `dir-mark dir-item ${kind.css} ${kind.row}`
+        + (item.missing ? " missing" : "");
+      mark.dataset.lead = String(lead);
+      mark.style.left = (item.start - lead) * px + "px";
+      mark.style.width = Math.max(10, (Number(item.seconds) || 1) * px) + "px";
+      mark.textContent = directionItemLabel(item);
+      const point = document.createElement("span");
+      point.className = "sfx-point";
+      point.style.left = lead * px + "px";
+      mark.appendChild(point);
     } else {
       mark.className = "dir-hit dir-item";
     }
@@ -161,7 +181,7 @@ function startDirectionDrag(event, item, mode) {
       end = Math.max(item.start + DIRECTION_SHORTEST, Math.min(total, end));
     }
     mark.classList.add("dragging");
-    mark.style.left = start * px + "px";
+    mark.style.left = (start - (Number(mark.dataset.lead) || 0)) * px + "px";
     if (kind.lasts) mark.style.width = Math.max(6, (end - start) * px) + "px";
   };
 
@@ -283,7 +303,7 @@ function newDirectionItem(choice) {
   if (blocked) { say(blocked, "warn"); return; }
   const at = Math.max(0, state.playhead);
   if (choice.card) { openCard(null, at); return; }
-  if (choice.kind === "title" || choice.kind === "stat") {
+  if (choice.kind === "title" || choice.kind === "stat" || choice.kind === "effect") {
     const existing = choice.kind === "title"
       && ((state.direction && state.direction.items) || []).find((one) => one.kind === "title");
     if (existing) {
@@ -295,6 +315,7 @@ function newDirectionItem(choice) {
     state.dirItem = {
       id: "", kind: choice.kind, fresh: true, start: at, end: null,
       text: "", tagline: "", on: "picture", score: false, figure: "", caption: "",
+      sound: "", level: 0,
     };
     state.card = null;
     state.line = -1;
@@ -314,7 +335,9 @@ function saveDirectionItem(item) {
     ? { text: item.text, tagline: item.tagline, on: item.on, score: !!item.score }
     : item.kind === "stat" ? { figure: item.figure, caption: item.caption }
       : item.kind === "ambience" ? { sound: item.sound, level: Number(item.level) || 0 }
-        : item.kind === "impact" ? { level: Number(item.level) || 0 } : {};
+        : item.kind === "impact" ? { level: Number(item.level) || 0 }
+          : item.kind === "effect" ? { sound: item.sound, level: Number(item.level) || 0 }
+            : {};
   if (item.fresh) {
     addDirectionItem({ ...body, kind: item.kind, time: Number(item.start.toFixed(3)) });
   } else {
@@ -327,9 +350,11 @@ function drawDirectionItemPanel(item) {
   ui.inspTitle.textContent = item.fresh ? `New ${kind.name.toLowerCase()}` : kind.name;
   let save = null;
   const complete = () => (item.kind === "title" ? !!item.text.trim()
-    : item.kind === "stat" ? !!item.figure.trim() : true);
+    : item.kind === "stat" ? !!item.figure.trim()
+      : item.kind === "effect" ? !!item.sound : true);
 
-  const says = inspectorGroup(item.kind === "ambience" ? "What is heard" : "What it says");
+  const says = inspectorGroup(
+    item.kind === "ambience" || item.kind === "effect" ? "What is heard" : "What it says");
   const field = (label, key, hint) => {
     const wrap = document.createElement("div");
     wrap.className = "field";
@@ -392,6 +417,9 @@ function drawDirectionItemPanel(item) {
     field("What it counts (optional)", "caption", "found in her garden in three days");
   } else if (item.kind === "ambience") {
     choice("Sound", "sound", [["wind", "Wind"], ["room", "Room tone"]]);
+    drawLevelField(says, item);
+  } else if (item.kind === "effect") {
+    drawSoundPicker(says, item, () => { if (save) save.disabled = !complete(); });
     drawLevelField(says, item);
   } else {
     const what = document.createElement("p");

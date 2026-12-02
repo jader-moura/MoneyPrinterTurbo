@@ -220,3 +220,155 @@ function drawLevelField(box, item) {
     box.appendChild(note);
   }
 }
+
+/* ---------- sound effects ----------
+
+   A catalogue to choose from: the sounds the app makes itself (whoosh,
+   riser, heartbeat…) and any recorded file put in the storage/sfx folder.
+   Each can be listened to before it is used. On the timeline a sound is
+   placed by its point, which is where a riser ends and a boom begins; the
+   preview starts it early by as much as it leads up to that point. */
+
+const soundCatalogue = { sounds: null, folder: "", loading: null };
+const soundAudition = { audio: null, name: "" };
+/* The players of the effects on the timeline, by the piece's place. */
+const effectPlayers = new Map();
+
+function soundUrl(name) {
+  return `${API}/sound-effects/play?name=${encodeURIComponent(name)}`;
+}
+
+/** Read the catalogue once; `again` reads it anew (a file was just added). */
+function loadSoundEffects(again) {
+  if (soundCatalogue.loading && !again) return soundCatalogue.loading;
+  soundCatalogue.loading = call("GET", "/sound-effects").then((data) => {
+    soundCatalogue.sounds = (data && data.sounds) || [];
+    soundCatalogue.folder = (data && data.folder) || "";
+    return soundCatalogue.sounds;
+  }).catch((error) => {
+    soundCatalogue.loading = null;
+    throw error;
+  });
+  return soundCatalogue.loading;
+}
+
+/** Play a sound of the catalogue once, or stop it if it is the one playing. */
+function auditionSound(name) {
+  const playing = soundAudition.audio && !soundAudition.audio.paused
+    && soundAudition.name === name;
+  if (soundAudition.audio) soundAudition.audio.pause();
+  if (playing) return;
+  // The video's own sound would cover it.
+  if (state.playing) stop();
+  soundAudition.audio = new Audio(soundUrl(name));
+  soundAudition.name = name;
+  soundAudition.audio.play().catch(() => {});
+}
+
+/** The list a sound effect is chosen from, in a piece's panel. */
+function drawSoundPicker(box, item, changed) {
+  const list = document.createElement("div");
+  list.className = "sfx-list";
+  box.appendChild(list);
+  const draw = () => {
+    list.innerHTML = "";
+    const sounds = soundCatalogue.sounds;
+    if (!sounds) {
+      const wait = document.createElement("p");
+      wait.className = "hint";
+      wait.textContent = "Loading the sounds…";
+      list.appendChild(wait);
+      return;
+    }
+    let group = "";
+    for (const sound of sounds) {
+      if (sound.group !== group) {
+        group = sound.group;
+        const head = document.createElement("div");
+        head.className = "sfx-group";
+        head.textContent = group;
+        list.appendChild(head);
+      }
+      const row = document.createElement("div");
+      row.className = "sfx-row" + (sound.name === item.sound ? " chosen" : "");
+      const hear = button("▶", "small sfx-hear", (event) => {
+        event.stopPropagation();
+        auditionSound(sound.name);
+      });
+      hear.title = "Listen to it";
+      const name = document.createElement("span");
+      name.className = "sfx-name";
+      name.textContent = sound.label;
+      const long = document.createElement("span");
+      long.className = "sfx-long";
+      long.textContent = `${Number(sound.seconds).toFixed(1)}s`
+        + (sound.lands > 0 ? " · leads in" : "");
+      row.title = (sound.lands > 0
+        ? "It leads up to the moment it is put on, and ends there."
+        : "It starts on the moment it is put on.")
+        + (sound.credit ? `\n${sound.credit}` : "");
+      row.append(hear, name, long);
+      row.addEventListener("click", () => {
+        item.sound = sound.name;
+        item.label = sound.label;
+        draw();
+        changed();
+      });
+      list.appendChild(row);
+    }
+    const more = document.createElement("p");
+    more.className = "hint";
+    more.textContent = "Your own recordings: put .wav or .mp3 files in "
+      + `${soundCatalogue.folder || "storage/sfx"} and they are listed here. `;
+    const again = document.createElement("a");
+    again.href = "#";
+    again.textContent = "Look again";
+    again.addEventListener("click", (event) => {
+      event.preventDefault();
+      soundCatalogue.sounds = null;
+      draw();
+      loadSoundEffects(true).then(draw, draw);
+    });
+    more.appendChild(again);
+    list.appendChild(more);
+  };
+  draw();
+  if (!soundCatalogue.sounds) loadSoundEffects().then(draw, draw);
+}
+
+function stopEffects() {
+  for (const audio of effectPlayers.values()) audio.pause();
+}
+
+/** Play the sound effects the playhead has just passed, each from where the
+    playhead finds it. `before` is where the playhead was a frame ago. */
+function playEffects(found, before, at) {
+  const effects = (found && found.effects) || [];
+  if (!state.playing || !effects.length) { stopEffects(); return; }
+  const jumped = at < before || at - before > 0.5;
+  if (jumped) stopEffects();
+  effects.forEach((effect, number) => {
+    const into = at - effect.start;
+    const starting = !jumped && effect.start > before && effect.start <= at;
+    const under = jumped && into >= 0 && into < effect.seconds - 0.1;
+    if (!starting && !under) return;
+    const key = `${number}:${effect.name}`;
+    let audio = effectPlayers.get(key);
+    if (!audio) {
+      audio = new Audio(soundUrl(effect.name));
+      audio.preload = "auto";
+      effectPlayers.set(key, audio);
+    }
+    // A recorded file is brought to the common level in the render; here it
+    // can only be turned down, a player has no more than its full volume.
+    audio.volume = levelFactor((Number(effect.level) || 0) + (Number(effect.gain_db) || 0));
+    try { audio.currentTime = Math.max(0, into); } catch { /* not loaded yet */ }
+    audio.play().catch(() => {});
+  });
+}
+
+/** Forget the players when the direction changes: the pieces have moved. */
+function forgetEffects() {
+  stopEffects();
+  effectPlayers.clear();
+}

@@ -98,6 +98,7 @@ from app.services import reveal
 from app.services import scene_editor, scene_manifest, scene_regen_queue
 from app.services import scene_video
 from app.services import signin, upkeep
+from app.services import sound_effects
 from app.services import state as sm
 from app.services import task as tm
 from app.utils import utils
@@ -1095,6 +1096,31 @@ def stream_background_music(request: Request, name: str = Path(..., description=
             task_id="", status_code=404, message=f"{request_id}: no such music file"
         )
     return FileResponse(resolved)
+
+
+@router.get(
+    "/sound-effects",
+    summary="Every sound effect that can be put on the timeline",
+)
+def list_sound_effects(request: Request):
+    """The ones the app makes, then the recorded files in ``storage/sfx``."""
+    return utils.get_response(200, {
+        "sounds": sound_effects.catalogue(), "folder": sound_effects.folder()})
+
+
+@router.get(
+    "/sound-effects/play",
+    summary="One sound effect, to listen to before using it",
+)
+def play_sound_effect(request: Request, name: str = Query(..., max_length=300)):
+    request_id = base.get_task_id(request)
+    try:
+        sound = sound_effects.known(name)
+    except sound_effects.SoundEffectError as exc:
+        raise HttpException(
+            task_id="", status_code=404, message=f"{request_id}: {exc}"
+        ) from exc
+    return FileResponse(sound["path"])
 
 
 @router.get(

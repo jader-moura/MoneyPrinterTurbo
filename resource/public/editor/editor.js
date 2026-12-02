@@ -6877,6 +6877,7 @@ function showDirection(found) {
     state.directionTimer = setTimeout(loadDirection, DIRECTION_POLL);
   }
   state.directionCard = "";
+  forgetEffects();
   prepareDirectionSounds();
   drawDirectionTrack();
   drawDirection();
@@ -7101,6 +7102,7 @@ function startHitsUnder(at) {
 }
 
 function quietDirection() {
+  stopEffects();
   Object.values(directionSounds.beds).forEach((bed) => bed.pause());
   directionSounds.hits.forEach((hit) => hit.pause());
 }
@@ -7124,6 +7126,8 @@ function soundDirection() {
   }
   const before = sounds.last;
   sounds.last = at;
+  // The catalogue's sound effects (editor-audio.js).
+  playEffects(found, before, at);
   if (!state.playing || !found || !(found.hits || []).length) return;
   // 往回走了、或者一下子跳了一截，就是拖动过：按新位置重新接上。
   if (at < before || at - before > 0.5) { startHitsUnder(at); return; }

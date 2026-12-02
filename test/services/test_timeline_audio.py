@@ -192,6 +192,7 @@ class TestThePage:
 
     def test_an_impact_and_an_ambience_have_a_level_in_their_panel(self):
         panel = _function("drawDirectionItemPanel", BY_HAND)
-        assert panel.count("drawLevelField(says, item);") == 2
+        # An impact, an ambience and a sound effect.
+        assert panel.count("drawLevelField(says, item);") == 3
         saved = _function("saveDirectionItem", BY_HAND)
-        assert saved.count("level: Number(item.level) || 0") == 2
+        assert saved.count("level: Number(item.level) || 0") == 3

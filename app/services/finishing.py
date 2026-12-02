@@ -49,7 +49,7 @@ from loguru import logger
 from app.config import config
 from app.models.schema import VideoAspect, VideoParams
 from app.services import bgm as bgm_service
-from app.services import cold_open_score, scene_plan, sound_design
+from app.services import cold_open_score, scene_plan, sound_design, sound_effects
 from app.services import transition_sound as transition_sound_service
 from app.services.utils import ass_subtitles
 from app.utils import file_security, utils
@@ -242,7 +242,7 @@ _TITLE_CARDS_FILE = "title-cards.json"
 _DIRECTION_FILE = "direction.json"
 #: What an entry of that file can be, and which of them last from one moment
 #: to another instead of landing on one.
-HAND_KINDS = ("title", "stat", "impact", "music_off", "ambience")
+HAND_KINDS = ("title", "stat", "impact", "music_off", "ambience", "effect")
 HAND_SPANS = ("title", "stat", "music_off", "ambience")
 #: A phrase is as many words as it takes to be found nowhere earlier.
 _PHRASE_WORDS = (4, 14)
@@ -415,6 +415,7 @@ def mix_graph(
     music_fade_in: float = 0.0,
     music_fade_out: float = 3.0,
     hit_gains: Sequence[float] = (),
+    effects: Sequence[Tuple[int, Sequence[float], Sequence[float]]] = (),
 ) -> str:
     """混音那张滤镜图。输入 0 是旁白，1 是配乐（有的话），后面是转场音效。
 
@@ -497,6 +498,10 @@ def mix_graph(
     placed = [(index, times, max(0.0, cut_volume), ()) for index, times in cut_sounds]
     if hits and hits[1]:
         placed.append((hits[0], hits[1], 1.0, tuple(hit_gains)))
+    # A sound effect: its input, when each use of it starts, and its dB.
+    for index, times, gains in effects:
+        if times:
+            placed.append((index, times, 1.0, tuple(gains)))
     for input_index, times, volume, gains in placed:
         names = [f"[cut{input_index}x{n}]" for n in range(len(times))]
         parts.append(
@@ -762,11 +767,14 @@ class Direction:
     hit_gains: dict = field(default_factory=dict)
     bed_groups: List[Tuple[str, float, List[Tuple[float, float]]]] = field(
         default_factory=list)
+    # Sound effects from the catalogue (``sound_effects``), made by hand:
+    # ``(the second its point lands on, its name, dB)``.
+    effects: List[Tuple[float, str, float]] = field(default_factory=list)
 
     @property
     def sounds(self) -> bool:
         return bool(self.hits or self.music_off or any(self.beds.values())
-                    or self.score)
+                    or self.score or self.effects)
 
 
 def _plan_scenes(task_dir: str, params: VideoParams) -> List[dict]:
@@ -890,6 +898,7 @@ def _settled(found: Direction, duration: float) -> Direction:
             hits.append(at)
     found.hits = hits
     found.hit_gains = {at: found.hit_gains[at] for at in hits if at in found.hit_gains}
+    found.effects = sorted(one for one in found.effects if 0.0 <= one[0] < duration)
     found.music_off = sound_design.merged(found.music_off, gap=4.0)
     found.beds = {kind: sound_design.merged(windows, gap=2.0)
                   for kind, windows in found.beds.items()}
@@ -1125,6 +1134,9 @@ def direct_by_hand(
             found.hits.append(start)
             if piece_level(entry):
                 found.hit_gains[start] = piece_level(entry)
+        elif kind == "effect":
+            if entry.get("sound"):
+                found.effects.append((start, str(entry["sound"]), piece_level(entry)))
         elif kind == "music_off":
             found.music_off.append((start, end))
         elif kind == "ambience" and entry.get("sound") in sound_design.BED_RMS_DB:
@@ -1199,6 +1211,14 @@ def hand_items(
         item["start"] = None if start is None else round(start, 3)
         if entry.get("kind") in HAND_SPANS:
             item["end"] = None if end is None else round(end, 3)
+        if entry.get("kind") == "effect":
+            try:
+                sound = sound_effects.known(str(entry.get("sound") or ""))
+                item.update(label=sound["label"], seconds=sound["seconds"],
+                            lands=sound["lands"])
+            except sound_effects.SoundEffectError:
+                # Its file was taken away: shown, so that it can be changed.
+                item.update(label="missing sound", seconds=1.0, lands=0.0, missing=True)
         items.append(item)
     return items
 
@@ -1434,6 +1454,8 @@ def editor_direction(
         # dB each of them is moved by, in the same order.
         "hit_levels": [direction.hit_gains.get(at, 0.0) for at in direction.hits],
         "level_range": list(LEVEL_RANGE),
+        # Sound effects: where each one's point lands and where it starts.
+        "effects": _described_effects(direction.effects),
         "score": ({"until": round(direction.score[0], 3),
                    "cuts": [round(at, 3) for at in direction.score[1]]}
                   if direction.score else None),
@@ -1486,6 +1508,21 @@ def editor_direction(
             "fade": ass_subtitles.TIMELINE_FADE_SECONDS,
         },
     }
+
+
+def _described_effects(effects: Sequence[Tuple[float, str, float]]) -> List[dict]:
+    found = []
+    for at, name, level in effects:
+        try:
+            sound = sound_effects.known(name)
+        except sound_effects.SoundEffectError:
+            continue
+        found.append({
+            "at": round(at, 3), "start": round(max(0.0, at - sound["lands"]), 3),
+            "seconds": sound["seconds"], "name": name, "label": sound["label"],
+            "level": level, "gain_db": sound["gain_db"],
+        })
+    return found
 
 
 def _windows(windows: Sequence[Tuple[float, float]]) -> List[List[float]]:
@@ -1670,6 +1707,21 @@ def render(
             inputs += ["-stream_loop", "-1", "-i", made[-1]]
             bed_inputs.append((next_input, windows, level))
             next_input += 1
+        effect_inputs = []
+        for name in sorted({name for _at, name, _level in direction.effects}):
+            try:
+                sound = sound_effects.known(name)
+            except sound_effects.SoundEffectError as exc:
+                logger.warning(f"a sound effect is left out: {exc}")
+                continue
+            uses = [(at, level) for at, used, level in direction.effects if used == name]
+            inputs += ["-i", sound["path"]]
+            effect_inputs.append((
+                next_input,
+                # Its point lands on the moment: it starts that much earlier.
+                [max(0.0, at - sound["lands"]) for at, _level in uses],
+                [level + sound["gain_db"] for _at, level in uses]))
+            next_input += 1
         score_input = None
         if direction.score:
             made.append(sound_design.write_wav(
@@ -1691,6 +1743,7 @@ def render(
             music_fade_in=_fade_seconds(params, "bgm_fade_in", 0.0),
             music_fade_out=_fade_seconds(params, "bgm_fade_out", 3.0),
             hit_gains=[direction.hit_gains.get(at, 0.0) for at in direction.hits],
+            effects=effect_inputs,
         )
         measured = _loudness_report(_run(
             [*inputs, "-filter_complex", graph, "-map", "[mix]", "-c:a", "pcm_s24le",

@@ -1664,6 +1664,44 @@ body {
 }
 .dir-hit:hover { background: #ffd67a; }
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
+/* Sound effects: a third row on the Direction track, and the list they are
+   chosen from. */
+#direction-lane, #direction-cell { height: 52px; }
+.dir-mark.row-c { top: 34px; }
+.dir-mark.sfx { background: #3b2f4d; border: 1px solid #8a6fc2; color: #e3d8f7; }
+.dir-mark.sfx.missing { border-style: dashed; opacity: .6; }
+.sfx-point {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  pointer-events: none;
+}
+.sfx-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px;
+}
+.sfx-group { padding: 6px 4px 2px; font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.sfx-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sfx-row:hover { background: var(--panel-2); }
+.sfx-row.chosen { background: var(--panel-2); outline: 1px solid var(--accent); }
+.btn.sfx-hear { flex: none; padding: 1px 7px; }
+.sfx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sfx-long { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.sfx-list .hint { margin: 8px 4px 4px; }
 /* "Show a map here" in a scene's panel. */
 .map-box {
   border: 1px solid var(--line);
