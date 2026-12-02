@@ -3191,6 +3191,7 @@ ui.deleteScene.addEventListener("click", deleteSelected);
 initDirectionEditing();
 initSnapping();
 initSelecting();
+initCamera();
 initWaves();
 
 /** 这一下键盘是打给时间线的，还是打给一个输入框的。
@@ -5627,6 +5628,8 @@ function drawInspector() {
   }
 
   ui.inspBody.appendChild(videoSceneBox(scene));
+  // A camera move on a point of the picture (editor-camera.js).
+  ui.inspBody.appendChild(cameraBox(scene));
   // A locator map in place of the picture, asked for by name (editor-map.js).
   ui.inspBody.appendChild(mapBox(scene));
 
@@ -6357,6 +6360,8 @@ function movePlayhead() {
   drawSubtitle();
   drawDirection();
   soundDirection();
+  // The scene's camera move, drawn on the preview (editor-camera.js).
+  applyCameraPreview();
 }
 
 function tick() {

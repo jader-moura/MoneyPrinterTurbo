@@ -372,6 +372,11 @@ def _normalise_scene(raw: Any, index: int) -> dict:
     cut_sound = str(record.get("cut_sound") or "").strip()
     if cut_sound:
         scene["cut_sound"] = cut_sound
+    # A camera move on this scene (``camera_moves``): where it pushes in, how
+    # far. Applied when the video is rendered, so it is kept as it was set.
+    camera = record.get("camera")
+    if isinstance(camera, dict) and str(camera.get("move") or "").strip():
+        scene["camera"] = dict(camera)
     # Marked to become a video scene the next time the batch runs: "image"
     # animates this scene's picture, "text" draws a clip from its prompt.
     animate = str(record.get("animate") or "").strip()
@@ -773,6 +778,8 @@ def edit_list_for_render(task_id: str) -> list[dict]:
         cut_sound = str(entry.get("cut_sound") or "").strip()
         if cut_sound:
             item["cut_sound"] = cut_sound
+        if isinstance(entry.get("camera"), dict) and entry["camera"].get("move"):
+            item["camera"] = dict(entry["camera"])
         resolved.append(item)
     return resolved
 
@@ -871,6 +878,8 @@ def has_render_overrides(scenes: Any) -> bool:
     return any(
         str(scene.get("transition") or "").strip()
         or str(scene.get("cut_sound") or "").strip()
+        # A camera move, like a transition, reaches the renderer scene by scene.
+        or (scene.get("camera") or {}).get("move")
         for scene in scenes or []
     )
 

@@ -615,6 +615,10 @@ def build_edit_list(
         cut_sound = str(scene.get("cut_sound") or "").strip()
         if cut_sound:
             entry["cut_sound"] = cut_sound
+        camera = scene.get("camera")
+        if isinstance(camera, dict) and camera.get("move"):
+            # "baked" is the editor's own note, not part of the move.
+            entry["camera"] = {key: value for key, value in camera.items() if key != "baked"}
         edit_list.append(entry)
 
     if not edit_list:

@@ -1702,6 +1702,26 @@ body {
 .sfx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sfx-long { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .sfx-list .hint { margin: 8px 4px 4px; }
+/* Choosing the point of a camera move: a click on the picture sets it. */
+.frame.picking { cursor: crosshair; outline: 2px solid var(--accent); }
+.frame.picking > * { pointer-events: none; }
+.camera-mark {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  text-shadow: 0 0 3px #000;
+  pointer-events: none;
+  z-index: 6;
+}
 /* "Show a map here" in a scene's panel. */
 .map-box {
   border: 1px solid var(--line);

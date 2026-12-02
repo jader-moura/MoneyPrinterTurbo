@@ -44,6 +44,7 @@ from app.models.schema import (
     VideoTransitionMode,
 )
 from app.services import bgm as bgm_service
+from app.services import camera_moves
 from app.services import transition_sound as transition_sound_service
 from app.services.utils import subtitle_chunking, subtitle_shaping, video_effects
 from app.utils import file_security, logging_utils, utils
@@ -61,6 +62,7 @@ class SubClippedVideoClip:
         source_file_path=None,
         transition=None,
         cut_sound=None,
+        camera=None,
     ):
         self.file_path = file_path
         self.start_time = start_time
@@ -74,6 +76,8 @@ class SubClippedVideoClip:
         # 切到这一段时响的那一声。None 同样是"跟整条片子一样"，"none" 是
         # "这一刀不要响"。
         self.cut_sound = cut_sound
+        # A camera move on this scene (``camera_moves``); None is none.
+        self.camera = camera
         if duration is None:
             self.duration = end_time - start_time
         else:
@@ -1146,6 +1150,7 @@ def _subclips_from_edit_list(edit_list: List[dict]) -> List[SubClippedVideoClip]
                 source_file_path=path,
                 transition=str(entry.get("transition") or "").strip() or None,
                 cut_sound=str(entry.get("cut_sound") or "").strip() or None,
+                camera=camera_moves.checked(entry.get("camera")),
             )
         )
     return items
@@ -1453,6 +1458,7 @@ def combine_videos(
                 transition=planned_transition,
                 fps=fps,
                 codec=_get_configured_video_codec(),
+                camera=getattr(subclipped_item, "camera", None),
             )
             kept = _cached_clip(clip_cache_dir, cache_key)
             if kept is not None:
@@ -1517,6 +1523,15 @@ def combine_videos(
                     target_height=video_height,
                     fit_mode=fit_mode,
                 )
+
+            # The camera move, on the frame as the video shows it. Before the
+            # transition, which is laid over whatever the scene looks like.
+            camera = getattr(subclipped_item, "camera", None)
+            if camera:
+                clip = camera_moves.applied(
+                    clip, camera,
+                    (float(subclipped_item.end_time) - float(subclipped_item.start_time))
+                    / normalized_clip_speed)
 
             shuffle_side = random.choice(["left", "right", "top", "bottom"])
             # Short footage and faster playback can leave less than one second.

@@ -52,6 +52,7 @@ from app.models.schema import (
     DirectionItemRequest,
     LinePauseRequest,
     SceneMapRequest,
+    SceneCameraRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
     PublishSceneThumbnailRequest,
@@ -2305,6 +2306,30 @@ def update_scene(
             locked=body.locked,
         ),
     )
+    return utils.get_response(200, _scene_payload(task_id, index))
+
+
+@router.put(
+    "/tasks/{task_id}/scenes/{index}/camera",
+    response_model=SceneResponse,
+    summary="Put a camera move on a scene, change it or take it away",
+)
+def set_scene_camera(
+    request: Request,
+    body: SceneCameraRequest,
+    task_id: str = Path(..., description="Task ID"),
+    index: int = Path(..., ge=0, description="Scene index"),
+):
+    """Push in, punch in, pull out, pan, drift or hold-then-snap, on a point
+    of the picture. Works on a still picture and on an animated clip alike:
+    the move is applied when the video is rendered. A still picture's own
+    motion is switched off while it has one, which takes a few seconds the
+    first time."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    _handle(
+        task_id, request_id,
+        lambda: scene_editor.set_camera(task_id, index, body.model_dump()))
     return utils.get_response(200, _scene_payload(task_id, index))
 
 

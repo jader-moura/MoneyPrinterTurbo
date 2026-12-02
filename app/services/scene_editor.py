@@ -3557,6 +3557,57 @@ def _apply_scene_motion(task_id: str, scene: dict, motion: str) -> None:
         scene.pop("image_motion", None)
 
 
+def set_camera(task_id: str, index: Any, value: Any) -> dict:
+    """Put a camera move on a scene (``camera_moves``), change it, or with no
+    move take it away.
+
+    The move is applied when the video is rendered, so nothing is baked for
+    it. But a still picture already drifts on its own, and would then move
+    twice: its clip is baked again as a still, and what its motion was is
+    remembered so that taking the move away puts it back.
+    """
+    from app.services import camera_moves
+
+    _require_idle(task_id)
+    given = value if isinstance(value, dict) else {}
+    try:
+        wanted = camera_moves.checked(
+            {key: item for key, item in given.items() if key != "baked"})
+    except camera_moves.CameraError as exc:
+        raise SceneError(str(exc)) from exc
+    with _editing(task_id):
+        scenes = _scenes_or_fail(task_id)
+        scene = scenes[_scene_at(scenes, index)]
+        before = scene.get("camera") if isinstance(scene.get("camera"), dict) else {}
+        material = scene_manifest.resolve_material(task_id, scene.get("material"))
+        # Only a picture's clip has a motion of its own, written in its name.
+        own_motion = timeline.motion_of(material)
+        if wanted:
+            if "baked" in before:
+                wanted["baked"] = before["baked"]
+            elif own_motion and own_motion != "static":
+                was = str(scene.get("image_motion") or "")
+                try:
+                    _apply_scene_motion(task_id, scene, "static")
+                    wanted["baked"] = was
+                except SceneError as exc:
+                    # The picture it was baked from is gone (a folder that
+                    # was moved, stock footage). The move still goes on: it
+                    # is then on top of the clip's own slow motion, which
+                    # the editor says.
+                    logger.info(
+                        f"scene {int(index) + 1} of {task_id} keeps its own motion "
+                        f"under the camera move: {exc}")
+            scene["camera"] = wanted
+        elif before:
+            scene.pop("camera", None)
+            if own_motion and "baked" in before:
+                _apply_scene_motion(task_id, scene, str(before["baked"] or ""))
+        with edit_history.labelled("Camera move"):
+            scene_manifest.save_scenes(task_id, scenes)
+        return scene
+
+
 def update_timing(
     task_id: str,
     index: int,
@@ -4006,6 +4057,7 @@ def prepare_render(task_id: str) -> VideoParams:
                         if item.get("cut_sound")
                         else {}
                     ),
+                    **({"camera": item["camera"]} if item.get("camera") else {}),
                 }
                 for item in edit_list
             ],

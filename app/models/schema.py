@@ -1160,6 +1160,19 @@ class TitleCardRequest(BaseModel):
     subtitle: Optional[str] = None
 
 
+class SceneCameraRequest(BaseModel):
+    """A camera move on a scene. ``move`` empty takes it away. Points are
+    fractions of the frame from its top left corner; ``amount`` is how far it
+    zooms."""
+
+    move: Optional[str] = None
+    x: Optional[float] = None
+    y: Optional[float] = None
+    x2: Optional[float] = None
+    y2: Optional[float] = None
+    amount: Optional[float] = None
+
+
 class SceneMapRequest(BaseModel):
     """A locator map to show on a scene in place of its picture."""
 
