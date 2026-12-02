@@ -1664,6 +1664,21 @@ body {
 }
 .dir-hit:hover { background: #ffd67a; }
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
+/* "Show a map here" in a scene's panel. */
+.map-box {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.map-box > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.map-box[open] > summary { margin-bottom: 6px; }
+.map-box .field, .map-box .hint { margin-top: 6px; }
+.map-results { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.btn.map-result { text-align: left; white-space: normal; }
+.btn.map-result.chosen { border-color: var(--accent); }
 /* The music's level and fades, on its bar. The track is as tall as the Voice
    track, so the line has room to be dragged. */
 #music-lane, #music-cell { height: 46px; }

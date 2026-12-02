@@ -228,6 +228,93 @@ def where_is(lat: float, lon: float) -> str:
     return said
 
 
+# ---------------------------------------------------------------------------
+# Finding a place by its name (for the editor: nobody types coordinates)
+# ---------------------------------------------------------------------------
+def _plain(text) -> str:
+    """Lower case, without accents or punctuation: "São Paulo" is "sao paulo"."""
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKD", str(text or ""))
+    kept = "".join(char for char in folded if not unicodedata.combining(char))
+    return " ".join("".join(
+        char if char.isalnum() else " " for char in kept.lower()).split())
+
+
+@lru_cache(maxsize=None)
+def _named() -> list:
+    """Every place with a name: ``(plain name, name, where, lat, lon, people,
+    zoom)``. Towns first, then countries (at the point their name is drawn)."""
+    found = []
+    for feature in _load("places")["features"]:
+        geometry = feature.get("geometry") or {}
+        props = feature.get("properties") or {}
+        name = str(props.get("name") or "").strip()
+        if geometry.get("type") != "Point" or not name:
+            continue
+        lon, lat = geometry["coordinates"][:2]
+        region = str(props.get("adm1name") or "").strip()
+        country = str(props.get("adm0name") or props.get("sov0name") or "").strip()
+        where = ", ".join(part for part in (region, country) if part and part != name)
+        plain = {_plain(name), _plain(props.get("nameascii")), _plain(props.get("namealt"))}
+        for key in sorted(key for key in plain if key):
+            found.append((key, name, where, float(lat), float(lon),
+                          float(props.get("pop_max") or 0.0), "area"))
+    for name, x, y, _outers, people in _countries():
+        if name and x is not None and y is not None:
+            found.append((_plain(name), name, "country", float(y), float(x),
+                          float(people) + 1e12, "country"))
+    return found
+
+
+def _coordinates(text: str):
+    """``"35.9, -75.7"`` typed as it is: the place when the name is not known."""
+    import re
+
+    match = re.fullmatch(
+        r"\s*(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)\s*", str(text or ""))
+    if not match:
+        return None
+    lat, lon = float(match.group(1)), float(match.group(2))
+    if not (-85.0 <= lat <= 85.0 and -180.0 <= lon <= 180.0):
+        return None
+    return lat, lon
+
+
+def find(text, limit: int = 8) -> list:
+    """Places whose name starts with (then contains) what was typed, the most
+    populous first: ``[{"name", "where", "lat", "lon", "zoom"}]``.
+
+    A pair of numbers is taken as a latitude and a longitude, for a place the
+    data does not know by name: the answer then says where that is, so a
+    mistyped pair is seen before a map of the open sea is drawn.
+    """
+    typed = _coordinates(text)
+    if typed is not None:
+        lat, lon = typed
+        return [{"name": "", "where": where_is(lat, lon), "lat": round(lat, 5),
+                 "lon": round(lon, 5), "zoom": "area"}]
+    wanted = _plain(text)
+    if len(wanted) < 2:
+        return []
+    starts, holds = [], []
+    for key, name, where, lat, lon, people, zoom in _named():
+        if key.startswith(wanted):
+            starts.append((key != wanted, -people, name, where, lat, lon, zoom))
+        elif wanted in key:
+            holds.append((False, -people, name, where, lat, lon, zoom))
+    found, seen = [], set()
+    for _exact, _people, name, where, lat, lon, zoom in sorted(starts) + sorted(holds):
+        if (name, where) in seen:
+            continue
+        seen.add((name, where))
+        found.append({"name": name, "where": where, "lat": round(lat, 5),
+                      "lon": round(lon, 5), "zoom": zoom})
+        if len(found) >= limit:
+            break
+    return found
+
+
 def checked(value, number: int = 0) -> dict:
     """分镜里写的一张地图，核对过、补上默认值。错了说是第几段、错在哪。"""
     where = f"scene {number}: " if number else ""
@@ -441,8 +528,17 @@ def render(place: dict, size: Tuple[int, int] = (1920, 1080)) -> Image.Image:
     sub_width = draw.textlength(place["sublabel"], font=sub) if place["sublabel"] else 0
     block = max(label_width, sub_width) + 34 * unit
     gap = 62 * unit
-    left = x + gap if x + gap + block < width - 60 * unit else x - gap - block
+    edge = 60 * unit
     top = y - (56 if place["sublabel"] else 38) * unit
+    if x + gap + block < width - edge:
+        left = x + gap
+    elif x - gap - block >= edge:
+        left = x - gap - block
+    else:
+        # Room on neither side (a tall frame, a long name): under the point,
+        # kept inside the frame, instead of running off its edge.
+        left = max(edge, min(x - block / 2, width - edge - block))
+        top = y + 96 * unit
     plate_bottom = top + (132 if place["sublabel"] else 86) * unit
     # 国名：很淡，字距拉开，垫在底下——是背景，不是标注。人多的国家先写；
     # 会压到地名牌子、红点或者别的国名的就不写（摩纳哥、梵蒂冈这种挤在一起

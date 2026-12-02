@@ -51,6 +51,7 @@ from app.models.schema import (
     TitleCardRequest,
     DirectionItemRequest,
     LinePauseRequest,
+    SceneMapRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
     PublishSceneThumbnailRequest,
@@ -82,7 +83,9 @@ from app.services import bgm as bgm_service
 from app.services import transition_sound as transition_sound_service
 from app.services import app_settings
 from app.services import direction_items
+from app.services import edit_history
 from app.services import direction_preview
+from app.services import locator_map
 from app.services import narration_pauses
 from app.services import narration_retake
 from app.services import title_cards
@@ -1092,6 +1095,29 @@ def stream_background_music(request: Request, name: str = Path(..., description=
             task_id="", status_code=404, message=f"{request_id}: no such music file"
         )
     return FileResponse(resolved)
+
+
+@router.get(
+    "/maps/places",
+    summary="Find a place by its name, for a locator map",
+)
+def find_map_places(
+    request: Request,
+    q: str = Query("", max_length=80, description="A name, or 'latitude, longitude'"),
+):
+    """Towns and countries whose name starts with or contains ``q``, the most
+    populous first, with the zoom levels a map can have."""
+    request_id = base.get_task_id(request)
+    try:
+        found = locator_map.find(q)
+    except locator_map.MapError as exc:
+        raise HttpException(
+            task_id="", status_code=400, message=f"{request_id}: {exc}"
+        ) from exc
+    return utils.get_response(200, {
+        "places": found, "zooms": list(locator_map.ZOOMS),
+        "label_chars": 40, "sublabel_chars": 60,
+    })
 
 
 def _waveform(task_id: str, request_id: str, path: str):
@@ -2253,6 +2279,35 @@ def update_scene(
             locked=body.locked,
         ),
     )
+    return utils.get_response(200, _scene_payload(task_id, index))
+
+
+@router.put(
+    "/tasks/{task_id}/scenes/{index}/map",
+    response_model=SceneResponse,
+    summary="Show a locator map on a scene in place of its picture",
+)
+def place_scene_map(
+    request: Request,
+    body: SceneMapRequest,
+    task_id: str = Path(..., description="Task ID"),
+    index: int = Path(..., ge=0, description="Scene index"),
+):
+    """Draws the map, bakes it as the scene's clip (a slow push in) and locks
+    the scene so that redrawing the pictures leaves it alone. The picture it
+    replaces stays in the scene's earlier media, and undo brings it back."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    place = {key: value for key, value in body.model_dump().items() if value is not None}
+
+    def placed():
+        try:
+            with edit_history.labelled("Show a map"):
+                return scene_editor.place_map(task_id, index, place)
+        except locator_map.MapError as exc:
+            raise scene_editor.SceneError(str(exc)) from exc
+
+    _handle(task_id, request_id, placed)
     return utils.get_response(200, _scene_payload(task_id, index))
 
 

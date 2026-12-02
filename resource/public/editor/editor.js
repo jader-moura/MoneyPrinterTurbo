@@ -5627,6 +5627,8 @@ function drawInspector() {
   }
 
   ui.inspBody.appendChild(videoSceneBox(scene));
+  // A locator map in place of the picture, asked for by name (editor-map.js).
+  ui.inspBody.appendChild(mapBox(scene));
 
   // 第三条路，而且是最该先试的那一条：这张图以前画过的某一个版本。
   //

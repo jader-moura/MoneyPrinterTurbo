@@ -1160,6 +1160,18 @@ class TitleCardRequest(BaseModel):
     subtitle: Optional[str] = None
 
 
+class SceneMapRequest(BaseModel):
+    """A locator map to show on a scene in place of its picture."""
+
+    lat: float
+    lon: float
+    label: str
+    sublabel: Optional[str] = None
+    zoom: Optional[str] = None
+    width_km: Optional[float] = None
+    modern: Optional[bool] = None
+
+
 class LinePauseRequest(BaseModel):
     """How much silence is spliced in after a narration line; 0 takes it out."""
 
