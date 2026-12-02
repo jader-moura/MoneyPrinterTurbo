@@ -1078,6 +1078,14 @@ class RevealRequest(BaseModel):
     file: Optional[str] = Field(default="", max_length=255)
 
 
+class ScenesChosenRequest(BaseModel):
+    """Several scenes acted on at once, named by id. ``after`` is the id of
+    the scene the copies go after."""
+
+    ids: List[str]
+    after: Optional[str] = None
+
+
 class SceneReorderRequest(BaseModel):
     """``order`` 必须是 0..N-1 的完整排列，不接受部分顺序。"""
 

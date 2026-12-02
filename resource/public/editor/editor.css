@@ -1664,6 +1664,18 @@ body {
 }
 .dir-hit:hover { background: #ffd67a; }
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
+/* Several scenes chosen at once (the selected one keeps its own look). */
+.clip.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.clip.picked:not(.selected)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(90, 150, 255, .22);
+  pointer-events: none;
+}
+.menu-line { height: 1px; margin: 4px 6px; background: var(--line); }
+.dir-menu-row:disabled { opacity: .4; cursor: default; }
+.dir-menu-row:disabled:hover { background: none; }
 /* The sound itself, drawn over the Voice and Music bars. Only as wide as the
    window onto the timeline; it never takes a click from what is under it. */
 /* The Voice track is taller than the other short ones: its text sits at the

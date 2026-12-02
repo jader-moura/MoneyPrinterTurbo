@@ -796,7 +796,8 @@
   <button id="snap" class="btn small toggle" aria-pressed="true">Snap</button>
   <span class="spacer"></span>
   <span class="keys">Space play · ← → move · ↑ ↓ scene · S split ·
-    Del delete · Ctrl+Z undo</span>
+    Del delete · Ctrl+Z undo · Ctrl/Shift+click several · Ctrl+C/V copy ·
+    right-click for more</span>
 </div>
 
 <section class="timeline">
@@ -833,9 +834,11 @@
 <!-- 预览时跟着旁白一起放的那一条配乐。循环，因为曲子通常比片子短。 -->
 <audio id="music-bed" loop></audio>
 <div id="direction-menu" class="dir-menu" hidden></div>
+<div id="context-menu" class="dir-menu" hidden></div>
 <!-- Only declares functions, used by editor.js: it has to come first. -->
 <script src="editor-direction.js"></script>
 <script src="editor-snap.js"></script>
+<script src="editor-select.js"></script>
 <script src="editor-wave.js"></script>
 <script src="editor.js"></script>
 </body>

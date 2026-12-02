@@ -52,6 +52,7 @@ const ui = {
   directionLane: el("direction-lane"), directionCell: el("direction-cell"),
   addDirection: el("add-direction"), directionMenu: el("direction-menu"),
   snap: el("snap"), snapGuide: el("snap-guide"),
+  contextMenu: el("context-menu"),
   yt: el("yt"), subsYt: el("subs-yt"), subsSafe: el("subs-safe"),
   captionPanel: el("caption-panel"), captionText: el("caption-text"),
   captionWhen: el("caption-when"), captionSave: el("caption-save"),
@@ -367,6 +368,7 @@ async function load(taskId) {
     state.line = -1;
     state.card = null;
     state.dirItem = null;
+    state.picked = new Set();
     state.playhead = 0;
     state.loadedClip = -1;
     ui.narration.src = data.audio_url || "";
@@ -1341,6 +1343,8 @@ function drawClips() {
 
   drawGap(offsets);
   drawAddTile(offsets);
+  // The clips were rebuilt: mark again the ones chosen together.
+  markPicked();
 }
 
 /** 画面用完、旁白还在的那一段，在轨道上画出来。
@@ -3122,6 +3126,7 @@ function splitAtPlayhead() {
 }
 
 function duplicateSelected() {
+  if (duplicatePicked()) return;
   if (!canEdit() || state.selected < 0) return;
   const at = state.selected;
   run("Duplicating", async () => {
@@ -3131,6 +3136,8 @@ function duplicateSelected() {
 }
 
 function deleteSelected() {
+  // Several chosen scenes go together, as one step to undo.
+  if (deletePicked()) return;
   if (!canEdit() || state.selected < 0) return;
   if (state.scenes.length < 2) {
     say("A video needs at least one scene.", "warn");
@@ -3183,6 +3190,7 @@ ui.pace.addEventListener("click", () => run("Matching the pictures to the narrat
 ui.deleteScene.addEventListener("click", deleteSelected);
 initDirectionEditing();
 initSnapping();
+initSelecting();
 initWaves();
 
 /** 这一下键盘是打给时间线的，还是打给一个输入框的。
@@ -3207,6 +3215,9 @@ document.addEventListener("keydown", (event) => {
     stepHistory("redo");
   } else if (ctrl && key === "d") duplicateSelected();
   else if (ctrl && key === "b") splitAtPlayhead();
+  else if (ctrl && key === "c") handled = copyPicked();
+  else if (ctrl && key === "v") handled = pasteCopied();
+  else if (ctrl && key === "a") selectAllScenes();
   else if (ctrl) handled = false;
   else if (key === " ") {
     if (state.scenes.length) (state.playing ? stop() : play());
@@ -3220,7 +3231,9 @@ document.addEventListener("keydown", (event) => {
   else if (key === "ArrowRight") scrubTo(state.playhead + (event.shiftKey ? 1 : 0.1));
   else if (key === "ArrowUp") stepScene(-1);
   else if (key === "ArrowDown") stepScene(1);
-  else if (key === "Home") scrubTo(0);
+  else if (key === "Escape") {
+    if (state.picked && state.picked.size > 1) clearPicked(); else handled = false;
+  } else if (key === "Home") scrubTo(0);
   else if (key === "End") scrubTo(projectTotal());
   else handled = false;
   // 处理了的才拦：空格不拦会把页面往下滚，Ctrl+D 不拦会弹出"加书签"。
@@ -6073,6 +6086,7 @@ function markSelection() {
   for (const node of ui.videoTrack.querySelectorAll(".clip[data-index]")) {
     node.classList.toggle("selected", Number(node.dataset.index) === state.selected);
   }
+  markPicked();
   const add = ui.videoTrack.querySelector(".clip.add");
   if (add) add.classList.toggle("selected", !!state.adding);
 }
@@ -6082,6 +6096,8 @@ function startDrag(event) {
   // 拖之前先把没存的那一笔存掉：拖完了下标全变，那一笔就难找归宿了。
   savePromptEdit();
   const index = Number(event.currentTarget.dataset.index);
+  // Ctrl or Shift held: this press chooses scenes, it does not drag one.
+  if (pickClip(event, index)) return;
   state.selected = index;
   state.adding = false;
   // Clicking a picture takes the panel back from a narration line or a card.
@@ -6122,10 +6138,14 @@ function startDrag(event) {
     window.removeEventListener("pointerup", onUp);
     clip.classList.remove("dragging");
     marker.remove();
-    if (!moved || target === index) return;
-    const order = state.scenes.map((_, i) => i);
-    order.splice(target, 0, order.splice(index, 1)[0]);
-    state.selected = target;
+    if (!moved) {
+      // A plain click on one of several chosen scenes lets go of the others.
+      if (state.picked && state.picked.size > 1) clearPicked();
+      return;
+    }
+    // Several chosen scenes move together (editor-select.js).
+    const order = movedOrder(index, target);
+    if (order.every((at, place) => at === place)) return;
     run("Reordering", () =>
       call("POST", `/tasks/${encodeURIComponent(state.taskId)}/scenes/reorder`, { order }));
   };

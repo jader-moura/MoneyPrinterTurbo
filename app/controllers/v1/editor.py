@@ -67,6 +67,7 @@ from app.models.schema import (
     ScenePhotoPickRequest,
     SceneRegenerateRequest,
     SceneReorderRequest,
+    ScenesChosenRequest,
     SceneReplaceRequest,
     SceneResponse,
     SceneSplitRequest,
@@ -1407,6 +1408,44 @@ def reorder_scenes(
     request_id = base.get_task_id(request)
     _require_task(task_id, request_id)
     _handle(task_id, request_id, lambda: scene_editor.reorder_scenes(task_id, body.order))
+    return utils.get_response(200, scene_editor.describe(task_id, _endpoint()))
+
+
+#: Declared before ``/scenes/{index}``, like "reorder".
+@router.post(
+    "/tasks/{task_id}/scenes/delete",
+    response_model=SceneListResponse,
+    summary="Delete several scenes at once",
+)
+def delete_scenes(
+    request: Request,
+    body: ScenesChosenRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    """One step to undo, however many scenes it takes out."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    _handle(task_id, request_id, lambda: scene_editor.delete_scenes(task_id, body.ids))
+    return utils.get_response(200, scene_editor.describe(task_id, _endpoint()))
+
+
+@router.post(
+    "/tasks/{task_id}/scenes/copy",
+    response_model=SceneListResponse,
+    summary="Copy several scenes and put the copies after a scene",
+)
+def copy_scenes(
+    request: Request,
+    body: ScenesChosenRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    """Duplicate (no ``after``: the copies follow the last of them) and
+    paste (``after``: the copies follow that scene) are the same thing."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    _handle(
+        task_id, request_id,
+        lambda: scene_editor.copy_scenes(task_id, body.ids, body.after))
     return utils.get_response(200, scene_editor.describe(task_id, _endpoint()))
 
 

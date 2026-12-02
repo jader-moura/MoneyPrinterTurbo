@@ -1837,6 +1837,67 @@ def duplicate_scene(task_id: str, index: Any) -> list[dict]:
         return scene_manifest.load(task_id)["scenes"]
 
 
+def _positions_of(scenes: list[dict], ids: Sequence[Any]) -> list[int]:
+    """Where the scenes with these ids are on the timeline, in its order.
+    Scenes are named by id here, not by number: several are acted on at
+    once, and a number means another scene as soon as one of them is gone."""
+    wanted = {str(one) for one in ids or []}
+    if not wanted:
+        raise SceneError("no scenes were chosen")
+    found = [at for at, scene in enumerate(scenes) if str(scene.get("id")) in wanted]
+    if len(found) != len(wanted):
+        raise SceneError(
+            "some of the chosen scenes are not on the timeline any more; "
+            "choose them again")
+    return found
+
+
+def delete_scenes(task_id: str, ids: Sequence[Any]) -> list[dict]:
+    """Delete several scenes at once, as one step to undo. The material files
+    stay on disk, as when one scene is deleted."""
+    _require_idle(task_id)
+    with _editing(task_id):
+        scenes = _scenes_or_fail(task_id)
+        gone = set(_positions_of(scenes, ids))
+        if len(gone) >= len(scenes):
+            raise SceneError("a video needs at least one scene")
+        kept = [scene for at, scene in enumerate(scenes) if at not in gone]
+        logger.info(f"removed {len(gone)} scenes from task {task_id}")
+        with edit_history.labelled(
+                "Delete scene" if len(gone) == 1 else f"Delete {len(gone)} scenes"):
+            scene_manifest.save_scenes(task_id, kept)
+        return scene_manifest.load(task_id)["scenes"]
+
+
+def copy_scenes(task_id: str, ids: Sequence[Any], after: Any = None) -> list[dict]:
+    """Put a copy of each of these scenes, in the order they have on the
+    timeline, after the scene with id ``after`` (after the last of them when
+    it is not given). One step to undo. Like one duplicated scene, a copy has
+    the same picture, in point and length, and no narration of its own: the
+    words belong to the recording, which is not copied."""
+    _require_idle(task_id)
+    with _editing(task_id):
+        scenes = _scenes_or_fail(task_id)
+        positions = _positions_of(scenes, ids)
+        if after in (None, ""):
+            at = positions[-1]
+        else:
+            (at,) = _positions_of(scenes, [after]) or [positions[-1]]
+        copies = []
+        for position in positions:
+            copy = dict(scenes[position])
+            copy["id"] = scene_manifest.new_scene_id()
+            copy["narration"] = ""
+            copy.pop("narration_edited", None)
+            copy.pop("history", None)
+            copies.append(copy)
+        scenes[at + 1:at + 1] = copies
+        with edit_history.labelled(
+                "Duplicate scene" if len(copies) == 1 else f"Copy {len(copies)} scenes"):
+            scene_manifest.save_scenes(task_id, scenes)
+        return scene_manifest.load(task_id)["scenes"]
+
+
 def history_state(task_id: str) -> dict:
     """能撤销几步、能重做几步。"""
     return edit_history.state(task_id)
