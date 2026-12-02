@@ -50,6 +50,7 @@ from app.models.schema import (
     SubtitleStyleRequest,
     TitleCardRequest,
     DirectionItemRequest,
+    LinePauseRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
     PublishSceneThumbnailRequest,
@@ -81,6 +82,7 @@ from app.services import transition_sound as transition_sound_service
 from app.services import app_settings
 from app.services import direction_items
 from app.services import direction_preview
+from app.services import narration_pauses
 from app.services import narration_retake
 from app.services import title_cards
 from app.services import new_video
@@ -1164,6 +1166,49 @@ def delete_title_card(
     _require_task(task_id, request_id)
     data = _handle(
         task_id, request_id, lambda: title_cards.remove(task_id, start)
+    )
+    return utils.get_response(200, data)
+
+
+@router.get(
+    "/tasks/{task_id}/pauses",
+    summary="The pauses in the narration, by narration line",
+)
+def read_pauses(request: Request, task_id: str = Path(..., description="Task ID")):
+    """For each line with a pause after it: the silence spliced in (which can
+    be changed) and what the voice was recorded with (which cannot)."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(task_id, request_id, lambda: narration_pauses.after_lines(task_id))
+    return utils.get_response(200, data)
+
+
+@router.put(
+    "/tasks/{task_id}/pauses/{line}",
+    summary="Splice silence in after a narration line, change it or take it out",
+)
+def set_pause(
+    request: Request,
+    body: LinePauseRequest,
+    task_id: str = Path(..., description="Task ID"),
+    line: int = Path(..., ge=0, description="The narration line, counting from 0"),
+):
+    """Nothing is recorded again: the silence goes into the recorded voice,
+    and the captions, the word timings, the direction and the picture on
+    screen at that moment all move with it. Works on any video."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    queue = scene_regen_queue.snapshot(task_id)
+    if queue["busy"]:
+        raise HttpException(
+            task_id=task_id, status_code=409,
+            message=(
+                f"{request_id}: pictures or narration lines are still being "
+                "made for this video; add the pause when they are done"),
+        )
+    data = _handle(
+        task_id, request_id,
+        lambda: narration_pauses.pause_after_line(task_id, line, body.seconds),
     )
     return utils.get_response(200, data)
 

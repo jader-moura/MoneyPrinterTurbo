@@ -484,3 +484,157 @@ function initDirectionEditing() {
     if (event.key === "Escape") closeDirectionMenu();
   });
 }
+
+/* ---------- pauses in the narration ----------
+
+   A pause is real silence spliced into the recorded voice after a narration
+   line: nothing is recorded again, and the captions, the direction and the
+   picture on screen at that moment all move with it. It is set in the panel
+   of the line it follows, and shows on the Voice track as a mark in the gap
+   after that line. A pause the voice was recorded with is shown too, but it
+   is part of the recording and cannot be taken out. */
+
+async function loadPauses() {
+  const taskId = state.taskId;
+  if (!taskId) return;
+  let found = null;
+  try {
+    found = await call("GET", `/tasks/${encodeURIComponent(taskId)}/pauses`);
+  } catch { /* an older server: no pauses to show or set */ }
+  if (taskId !== state.taskId) return;
+  state.pauses = found;
+  drawPauseMarks();
+  if (state.line >= 0 && !state.card && !state.dirItem) drawInspector();
+}
+
+/** The pause after this narration line as the server has it, or null. */
+function pauseAfter(index) {
+  const found = state.pauses;
+  return ((found && found.pauses) || []).find((one) => one.line === index) || null;
+}
+
+/** Mark, on the Voice track, the gap after each line that has a pause. */
+function drawPauseMarks() {
+  for (const old of ui.audioTrack.querySelectorAll(".pause-mark")) old.remove();
+  const segments = (state.data && state.data.narration_segments) || [];
+  const px = state.pxPerSecond;
+  for (const pause of (state.pauses && state.pauses.pauses) || []) {
+    const line = segments[pause.line];
+    const next = segments[pause.line + 1];
+    const whole = pause.seconds + pause.recorded;
+    if (!line || !next || whole <= 0) continue;
+    const mark = document.createElement("div");
+    mark.className = "pause-mark" + (pause.seconds > 0 ? "" : " recorded");
+    // The silence sits at the end of the gap's own length, before the next line.
+    const start = Math.max(line.end, next.start - whole);
+    mark.style.left = start * px + "px";
+    mark.style.width = Math.max(4, (next.start - start) * px - 2) + "px";
+    mark.textContent = `${whole.toFixed(1)}s`;
+    mark.title = `Pause after line ${pause.line + 1}: `
+      + (pause.seconds > 0 ? `${pause.seconds.toFixed(1)}s added here` : "")
+      + (pause.seconds > 0 && pause.recorded > 0 ? ", " : "")
+      + (pause.recorded > 0 ? `${pause.recorded.toFixed(1)}s recorded with the voice` : "")
+      + ".\nClick to change it.";
+    mark.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      savePromptEdit();
+      state.line = pause.line;
+      state.card = null;
+      state.dirItem = null;
+      state.adding = false;
+      drawInspector();
+      markLine();
+    });
+    ui.audioTrack.appendChild(mark);
+  }
+}
+
+/** Splice `seconds` of silence in after this line (0 takes it out). */
+async function setPause(line, seconds) {
+  let done = false;
+  await run(seconds > 0 ? "Adding the pause" : "Taking the pause out", async () => {
+    if (state.playing) stop();
+    state.pauses = await call(
+      "PUT", `/tasks/${encodeURIComponent(state.taskId)}/pauses/${line.index}`,
+      { seconds });
+    // The narration file was written again: the player must not keep the old one.
+    const address = (state.data && state.data.audio_url) || "";
+    if (address) {
+      ui.narration.src = address + (address.includes("?") ? "&" : "?") + "take=" + Date.now();
+    }
+    done = true;
+    return "";
+  });
+  if (done) {
+    say(seconds > 0
+      ? `Line ${line.index + 1} is now followed by ${seconds.toFixed(1)}s of silence. `
+        + "Everything after it comes that much later."
+      : `The pause after line ${line.index + 1} was taken out.`);
+  }
+}
+
+/** The "Pause after it" part of a narration line's panel. */
+function drawLinePause(line) {
+  const found = state.pauses;
+  if (!found) return;
+  const last = line.index >= ((state.data && state.data.narration_segments) || []).length - 1;
+  const pause = pauseAfter(line.index) || { seconds: 0, recorded: 0 };
+  const box = inspectorGroup("Pause after it");
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.textContent = last
+    ? "This is the last line: a pause goes between two lines."
+    : "Silence is spliced into the recorded voice after this line. Nothing is "
+      + "recorded again; the picture on screen holds, and the captions, the "
+      + "direction and everything after it come later by as much.";
+  box.appendChild(note);
+  if (!last) {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const caption = document.createElement("label");
+    caption.textContent = `Seconds of silence (${found.shortest || 0.2} to ${found.longest || 4})`;
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = "0";
+    input.max = String(found.longest || 4);
+    input.step = "0.1";
+    input.value = pause.seconds > 0 ? String(pause.seconds) : "1";
+    wrap.append(caption, input);
+    box.appendChild(wrap);
+    const why = found.can === false ? found.why : retakeRefusal();
+    const row = document.createElement("div");
+    row.className = "row";
+    const set = button(pause.seconds > 0 ? "Change the pause" : "Add the pause", "small",
+      () => {
+        const seconds = Number(input.value);
+        if (!Number.isFinite(seconds) || seconds <= 0) {
+          say("Give the pause a length in seconds.", "warn");
+          return;
+        }
+        setPause(line, seconds);
+      });
+    set.disabled = !!why || !!state.busy;
+    row.append(set);
+    if (pause.seconds > 0) {
+      const out = button("Take it out", "small", () => setPause(line, 0));
+      out.disabled = !!why || !!state.busy;
+      row.append(out);
+    }
+    box.appendChild(row);
+    if (pause.recorded > 0) {
+      const kept = document.createElement("p");
+      kept.className = "hint";
+      kept.textContent = `The voice was recorded with ${pause.recorded.toFixed(1)}s `
+        + "of pause here. That part is in the recording and stays; what is "
+        + "added above comes on top of it.";
+      box.appendChild(kept);
+    }
+    if (why) {
+      const refused = document.createElement("p");
+      refused.className = "hint warn";
+      refused.textContent = why;
+      box.appendChild(refused);
+    }
+  }
+  ui.inspBody.appendChild(box);
+}

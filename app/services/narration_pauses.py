@@ -274,12 +274,20 @@ def recorded(task_id: str) -> Dict[int, float]:
     return describe(task_id)["recorded"]
 
 
-def apply(task_id: str, wanted: Dict[int, float]) -> dict:
+def apply(task_id: str, wanted: Optional[Dict[int, float]] = None,
+          lines: Optional[Dict[int, float]] = None, listen: bool = True) -> dict:
     """让这条片子的停顿正好是 ``wanted``（``{分镜段号: 这一段后面一共停几秒}``）。
 
     比配音时录进去的短，就照录进去的（去不掉）；多出来的那一截插进去。返回
     ``{"inserted": {段号: 秒}, "added": 总共多了几秒, "duration": 新的总长}``。
     没有可做的事（不要停顿，也从来没加过）什么都不碰。
+
+    ``lines`` are the pauses made in the editor: ``{narration line, counting
+    from 0: seconds of silence after it}``. They need no scene plan, so they
+    work on any video. Either argument left as ``None`` keeps what the video
+    has of that kind; both are rebuilt together from the untouched originals.
+    ``listen=False`` refuses (:data:`NOT_HEARD`) instead of timing the
+    narration here, which takes minutes.
     """
     payload = scene_manifest.load_raw(task_id)
     if not payload:
@@ -290,7 +298,8 @@ def apply(task_id: str, wanted: Dict[int, float]) -> dict:
             "first (the pauses are then recorded with it)")
     plan = [scene for scene in (payload.get("params") or {}).get("scene_plan") or []
             if isinstance(scene, dict)]
-    if not plan:
+    if not plan and wanted and any(
+            float(seconds) >= SMALLEST for seconds in wanted.values()):
         raise PauseError("this video was not made from a scene plan")
     try:
         audio = scene_manifest.resolve_task_file(task_id, payload.get("audio_file"))
@@ -303,11 +312,26 @@ def apply(task_id: str, wanted: Dict[int, float]) -> dict:
     original_words = os.path.join(task_dir, ORIGINAL_WORDS)
 
     state = _state(task_dir, audio)
+    if wanted is None:
+        # Keep the plan's pauses as they are.
+        kept = state or {}
+        was = {int(k): float(v) for k, v in (kept.get("recorded") or {}).items()}
+        wanted = {
+            int(item["scene"]): was.get(int(item["scene"]), 0.0) + float(item["seconds"])
+            for item in kept.get("inserted") or []
+        }
+    if lines is None:
+        lines = {int(item["line"]): float(item["seconds"])
+                 for item in (state or {}).get("lines") or []}
+    lines = {int(line): round(float(seconds), 3) for line, seconds in lines.items()
+             if float(seconds) >= SMALLEST}
     if state is None:
-        if not any(seconds >= SMALLEST for seconds in wanted.values()):
-            return {"inserted": {}, "added": 0.0, "duration": None}
+        if not lines and not any(seconds >= SMALLEST for seconds in wanted.values()):
+            return {"inserted": {}, "lines": {}, "added": 0.0, "duration": None}
         # 第一次（或者重新配过音）：现在这一份就是原样。词的时间没听过就先听。
         if finishing._saved_spoken_words(audio, task_dir) is None:
+            if not listen:
+                raise PauseError(NOT_HEARD)
             logger.info("timing the narration before adding pauses (a few minutes)")
             finishing.listen(audio, task_dir)
         shutil.copy2(audio, original_audio)
@@ -353,7 +377,35 @@ def apply(task_id: str, wanted: Dict[int, float]) -> dict:
         cuts.append((index, add[number]))
         inserted.append({"scene": number, "at": round(index / rate, 3),
                          "seconds": add[number]})
-    cut_times = [(item["at"], item["seconds"]) for item in inserted]
+    plan_cut_times = [(item["at"], item["seconds"]) for item in inserted]
+
+    # The pauses made in the editor: after a narration line, wherever it is.
+    laid = ass_subtitles.words_from_cues(cues)
+    timed = words if len(words) == len(laid) else laid
+    spans: List[List[float]] = []
+    opened = True
+    for word, placed in zip(laid, timed):
+        if opened:
+            spans.append([float(placed.start), float(placed.end)])
+            opened = False
+        spans[-1][1] = float(placed.end)
+        if word.ends_cue:
+            opened = True
+    if len(spans) != len(cues):
+        spans = [[float(cue[0][0]), float(cue[0][1])] for cue in cues]
+    after_lines = []
+    for line in sorted(lines):
+        if not 0 <= line < len(cues) - 1:
+            raise PauseError(
+                f"line {line + 1}: a pause goes between two lines, and the "
+                f"narration has {len(cues)}")
+        index = quietest(samples, rate, spans[line][1] - _EDGE,
+                         max(spans[line][1], spans[line + 1][0]) + _EDGE)
+        cuts.append((index, lines[line]))
+        after_lines.append({"line": line, "at": round(index / rate, 3),
+                            "seconds": lines[line]})
+    cut_times = plan_cut_times + [
+        (item["at"], item["seconds"]) for item in after_lines]
 
     # 声音。
     _encode(spliced(samples, rate, cuts) if cuts else samples, rate, kbps, audio)
@@ -368,9 +420,12 @@ def apply(task_id: str, wanted: Dict[int, float]) -> dict:
     by_count = len(cue_scene) == len(cues)
 
     def shift_of_cue(cue: int, start: float, end: float) -> float:
+        # A pause made in the editor is after a line, so it is counted exactly.
+        by_hand = sum(seconds for line, seconds in lines.items() if line < cue)
         if by_count and cue < len(cue_scene):
-            return sum(seconds for number, seconds in add.items() if number < cue_scene[cue])
-        return _later(cut_times, (start + end) / 2)
+            return by_hand + sum(
+                seconds for number, seconds in add.items() if number < cue_scene[cue])
+        return by_hand + _later(plan_cut_times, (start + end) / 2)
 
     with open(original_subtitle, encoding="utf-8") as handle:
         text = handle.read()
@@ -387,7 +442,7 @@ def apply(task_id: str, wanted: Dict[int, float]) -> dict:
     _write_json(os.path.join(task_dir, finishing._SPOKEN_WORDS_FILE),
                 {"audio": _stamp(audio), "words": moved})
 
-    total_added = round(sum(add.values()), 3)
+    total_added = round(sum(add.values()) + sum(lines.values()), 3)
     # 时间线上的每一段是照字幕的时间排的（字幕的时间是估的，和听出来的能差
     # 一两秒），所以"哪一段画面跟着停"不能拿刀口的秒数去对：按台词认；认不出
     # （那一段被拆过、删过）才按字幕里这一段结束的时间找。
@@ -402,6 +457,9 @@ def apply(task_id: str, wanted: Dict[int, float]) -> dict:
         (str(plan[item["scene"] - 1].get("narration") or ""),
          ends.get(item["scene"], item["at"]), item["seconds"])
         for item in inserted
+    ] + [
+        # No scene of a plan to go by: the picture on screen when the line ends.
+        ("", float(cues[item["line"]][0][1]), item["seconds"]) for item in after_lines
     ]
     scene_added = _hold_pictures(
         task_id, [str(scene.get("narration") or "") for scene in plan], holds,
@@ -416,13 +474,139 @@ def apply(task_id: str, wanted: Dict[int, float]) -> dict:
     )
     _write_json(os.path.join(task_dir, SIDECAR), {
         "built": _stamp(audio), "recorded": {str(k): v for k, v in was_recorded.items()},
-        "inserted": inserted, "scene_added": scene_added,
+        "inserted": inserted, "lines": after_lines, "scene_added": scene_added,
     })
     logger.info(
-        f"narration pauses for {task_id}: {len(inserted)} inserted, "
+        f"narration pauses for {task_id}: {len(inserted) + len(after_lines)} inserted, "
         f"{total_added:.2f}s added, now {whole:.2f}s")
     return {"inserted": {item["scene"]: item["seconds"] for item in inserted},
+            "lines": {item["line"]: item["seconds"] for item in after_lines},
             "added": total_added, "duration": round(whole, 3)}
+
+
+# ---------------------------------------------------------------------------
+# From the editor: a pause after a narration line
+# ---------------------------------------------------------------------------
+#: Said instead of timing the narration inside a request.
+NOT_HEARD = (
+    "the narration is being timed so that the pause lands between the words; "
+    "try again in a few minutes")
+
+
+def _line_scenes(plan: list, lines: int) -> List[int]:
+    """Which scene of the plan each narration line belongs to (numbers from
+    1), or nothing when the lines cannot be counted off against the plan."""
+    found: List[int] = []
+    for number, count in enumerate(scene_plan.cue_counts(plan) if plan else [], start=1):
+        found.extend([number] * count)
+    return found if len(found) == lines else []
+
+
+def _last_line_of(line_scenes: List[int]) -> Dict[int, int]:
+    return {number: line for line, number in enumerate(line_scenes)}
+
+
+def _spoken_files(task_id: str) -> Tuple[dict, str, str, list]:
+    payload = scene_manifest.load_raw(task_id)
+    try:
+        audio = scene_manifest.resolve_task_file(task_id, payload.get("audio_file"))
+        subtitle = scene_manifest.resolve_task_file(task_id, payload.get("subtitle_path"))
+    except scene_manifest.SceneError as exc:
+        raise PauseError("record the narration first: a pause goes between two "
+                         "of its lines") from exc
+    plan = [scene for scene in (payload.get("params") or {}).get("scene_plan") or []
+            if isinstance(scene, dict)]
+    return payload, audio, subtitle, plan
+
+
+def after_lines(task_id: str) -> dict:
+    """The pauses of this video as the editor shows them, by narration line:
+    ``{"pauses": [{"line", "seconds", "recorded"}], "can", "why"}``.
+
+    ``seconds`` is the silence spliced in after the line, which can be
+    changed; ``recorded`` is what the voice was recorded with, which cannot.
+    A pause the scene plan asked for is shown on the last line of its scene.
+    """
+    try:
+        payload, audio, subtitle, plan = _spoken_files(task_id)
+    except PauseError as exc:
+        return {"pauses": [], "can": False, "why": str(exc)}
+    total = len(finishing.moviepy_subtitles(subtitle))
+    state = _state(utils.task_dir(task_id), audio) or {}
+    found: Dict[int, dict] = {}
+
+    def one(line: int) -> dict:
+        return found.setdefault(line, {"line": line, "seconds": 0.0, "recorded": 0.0})
+
+    last = _last_line_of(_line_scenes(plan, total))
+    known = describe(task_id)
+    for number, seconds in known["recorded"].items():
+        if number in last:
+            one(last[number])["recorded"] = float(seconds)
+    for number, seconds in known["inserted"].items():
+        if number in last:
+            one(last[number])["seconds"] += float(seconds)
+    for item in state.get("lines") or []:
+        one(int(item["line"]))["seconds"] += float(item["seconds"])
+    why = ""
+    if payload.get("audio_stale"):
+        why = ("The narration was changed and not re-recorded yet. Re-record "
+               "it before adding pauses.")
+    return {"pauses": [found[line] for line in sorted(found)],
+            "can": not why, "why": why, "lines": total,
+            "longest": scene_plan.MAX_PAUSE_SECONDS,
+            "shortest": scene_plan.MIN_PAUSE_SECONDS}
+
+
+def pause_after_line(task_id: str, line, seconds) -> dict:
+    """Make the silence spliced in after narration line ``line`` (from 0)
+    exactly ``seconds`` long; 0 takes it out. Returns :func:`after_lines`.
+
+    On the last line of a scene of the plan it is the plan's pause that is
+    changed, so that it is recorded with the voice the next time the
+    narration is; anywhere else, and on a video with no plan, it is kept as a
+    pause after that line.
+    """
+    try:
+        line, seconds = int(line), round(float(seconds), 2)
+    except (TypeError, ValueError) as exc:
+        raise scene_editor.SceneError(
+            "a pause is a narration line and a number of seconds") from exc
+    low, high = scene_plan.MIN_PAUSE_SECONDS, scene_plan.MAX_PAUSE_SECONDS
+    if seconds < SMALLEST:
+        seconds = 0.0
+    elif not low <= seconds <= high:
+        raise scene_editor.SceneError(
+            f"a pause is between {low:g} and {high:g} seconds (0 takes it out)")
+    scene_editor._require_idle(task_id)
+    with scene_editor._editing(task_id):
+        try:
+            _, audio, subtitle, plan = _spoken_files(task_id)
+            total = len(finishing.moviepy_subtitles(subtitle))
+            task_dir = utils.task_dir(task_id)
+            state = _state(task_dir, audio) or {}
+            lines = {int(item["line"]): float(item["seconds"])
+                     for item in state.get("lines") or []}
+            line_scenes = _line_scenes(plan, total)
+            number = line_scenes[line] if 0 <= line < len(line_scenes) else 0
+            if number and _last_line_of(line_scenes).get(number) == line:
+                known = describe(task_id)
+                wanted = {n: float(known["recorded"].get(n, 0.0)) + float(s)
+                          for n, s in known["inserted"].items()}
+                wanted[number] = float(known["recorded"].get(number, 0.0)) + seconds
+                lines.pop(line, None)
+                apply(task_id, wanted, lines, listen=False)
+            else:
+                lines[line] = seconds
+                apply(task_id, None, lines, listen=False)
+        except PauseError as exc:
+            if str(exc) == NOT_HEARD:
+                # Imported here: that module imports this one.
+                from app.services import direction_preview
+
+                direction_preview._start_listening(task_id, audio, task_dir)
+            raise scene_editor.SceneError(str(exc)) from exc
+    return after_lines(task_id)
 
 
 def _said(text) -> str:

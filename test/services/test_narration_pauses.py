@@ -356,3 +356,147 @@ class TestTheDirectionFile:
         direction_preview.redirect(task_id, json.dumps({"scenes": {"2": {"impact": "end"}}}))
         assert (task_root / task_id / "audio.mp3").read_bytes() == before
         assert not (task_root / task_id / narration_pauses.SIDECAR).exists()
+
+
+# ---------------------------------------------------------------------------
+# From the editor: a pause after a narration line, on any video
+# ---------------------------------------------------------------------------
+def _without_a_plan(task_root, task_id="plain"):
+    """The same recorded video, made without a scene plan."""
+    _task(task_root, task_id=task_id)
+    payload = task_artifacts.read_script_data(task_id)
+    payload["params"]["scene_plan"] = None
+    task_artifacts.write_script_data(task_id, payload)
+    return task_id
+
+
+class TestAPauseMadeInTheEditor:
+    def test_a_video_with_no_scene_plan_can_have_one(self, task_root):
+        task_id = _without_a_plan(task_root)
+        found = narration_pauses.pause_after_line(task_id, 1, 1.0)
+
+        assert found["pauses"] == [{"line": 1, "seconds": 1.0, "recorded": 0.0}]
+        spans = _loud(task_root / task_id / "audio.mp3")
+        assert [round(end - start, 1) for start, end in spans] == [2.0, 1.6, 1.0, 3.0]
+        assert spans[2][0] == pytest.approx(7.0, abs=0.06)
+        assert _cue_starts(task_root, task_id) == [0.0, 2.4, 7.0, 10.0]
+        # The picture on screen when that line ends holds for it.
+        assert _lengths(task_id) == [2.4, 4.6, 3.0, 4.0]
+        assert task_artifacts.read_script_data(task_id)["audio_duration"] == 14
+
+    def test_changing_it_and_taking_it_out_do_not_pile_up(self, task_root):
+        task_id = _without_a_plan(task_root)
+        narration_pauses.pause_after_line(task_id, 1, 1.0)
+        narration_pauses.pause_after_line(task_id, 1, 0.5)
+        assert _cue_starts(task_root, task_id) == [0.0, 2.4, 6.5, 9.5]
+
+        found = narration_pauses.pause_after_line(task_id, 1, 0)
+        assert found["pauses"] == []
+        assert _cue_starts(task_root, task_id) == [0.0, 2.4, 6.0, 9.0]
+        assert _lengths(task_id) == [2.4, 3.6, 3.0, 4.0]
+
+    def test_two_of_them_each_move_what_comes_after(self, task_root):
+        task_id = _without_a_plan(task_root)
+        narration_pauses.pause_after_line(task_id, 0, 0.5)
+        found = narration_pauses.pause_after_line(task_id, 2, 1.0)
+
+        assert [(p["line"], p["seconds"]) for p in found["pauses"]] == [(0, 0.5), (2, 1.0)]
+        assert _cue_starts(task_root, task_id) == [0.0, 2.9, 6.5, 10.5]
+
+    def test_on_a_planned_video_it_is_the_plans_pause_that_changes(self, task_root):
+        task_id = _task(task_root)
+        found = narration_pauses.pause_after_line(task_id, 1, 1.0)
+
+        assert found["pauses"] == [{"line": 1, "seconds": 1.0, "recorded": 0.0}]
+        payload = task_artifacts.read_script_data(task_id)
+        # In the plan, so the next recording of the narration has it.
+        assert payload["params"]["scene_plan"][1]["direction"] == {"pause_after": 1.0}
+        assert narration_pauses.describe(task_id)["inserted"] == {2: 1.0}
+
+    def test_one_recorded_with_the_voice_is_shown_and_stays(self, task_root):
+        task_id = _task(task_root, pauses={2: 1.5})
+        assert narration_pauses.after_lines(task_id)["pauses"] == [
+            {"line": 1, "seconds": 0.0, "recorded": 1.5}]
+
+        found = narration_pauses.pause_after_line(task_id, 1, 0.5)
+        assert found["pauses"] == [{"line": 1, "seconds": 0.5, "recorded": 1.5}]
+
+    def test_a_pause_from_a_direction_file_keeps_the_ones_made_here(self, task_root):
+        task_id = _task(task_root)
+        payload = task_artifacts.read_script_data(task_id)
+        # One kept as a pause after a line, then the plan's are replaced.
+        narration_pauses.apply(task_id, None, {0: 0.5})
+        narration_pauses.apply(task_id, {3: 1.0})
+
+        state = json.loads((task_root / task_id / narration_pauses.SIDECAR).read_text("utf-8"))
+        assert [(i["line"], i["seconds"]) for i in state["lines"]] == [(0, 0.5)]
+        assert _cue_starts(task_root, task_id) == [0.0, 2.9, 6.5, 10.5]
+        assert payload["params"]["scene_plan"] is not None
+
+    def test_what_is_refused(self, task_root):
+        from app.services import scene_editor
+        task_id = _without_a_plan(task_root)
+        with pytest.raises(scene_editor.SceneError, match="between 0.2 and 4 seconds"):
+            narration_pauses.pause_after_line(task_id, 1, 9)
+        with pytest.raises(scene_editor.SceneError, match="between two lines"):
+            narration_pauses.pause_after_line(task_id, 3, 1.0)
+        assert not (task_root / task_id / narration_pauses.SIDECAR).exists()
+
+    def test_a_narration_not_timed_yet_is_timed_in_the_background(self, task_root):
+        from unittest.mock import patch
+        from app.services import scene_editor
+        task_id = _without_a_plan(task_root)
+        (task_root / task_id / finishing._SPOKEN_WORDS_FILE).unlink()
+        with patch.object(direction_preview, "_start_listening") as started:
+            with pytest.raises(scene_editor.SceneError, match="try again in a few minutes"):
+                narration_pauses.pause_after_line(task_id, 1, 1.0)
+        assert started.call_count == 1
+        assert not (task_root / task_id / narration_pauses.SIDECAR).exists()
+
+    def test_over_http(self, task_root):
+        from fastapi.testclient import TestClient
+        from app import asgi
+        from app.services import state as sm
+        task_id = _without_a_plan(task_root)
+        sm.state.update_task(task_id, state=1)
+        client = TestClient(asgi.app)
+
+        made = client.put(f"/api/v1/tasks/{task_id}/pauses/1", json={"seconds": 1.0})
+        assert made.status_code == 200, made.text
+        assert made.json()["data"]["pauses"] == [
+            {"line": 1, "seconds": 1.0, "recorded": 0.0}]
+        read = client.get(f"/api/v1/tasks/{task_id}/pauses").json()["data"]
+        assert read["can"] and read["lines"] == 4
+        refused = client.put(f"/api/v1/tasks/{task_id}/pauses/3", json={"seconds": 1.0})
+        assert refused.status_code == 400 and "between two lines" in refused.json()["message"]
+
+
+class TestThePage:
+    """The editor: a pause is set in the panel of the line it follows."""
+
+    from pathlib import Path as _Path
+
+    PAGE = _Path(__file__).resolve().parents[2] / "resource/public/editor"
+    BY_HAND = (PAGE / "editor-direction.js").read_text(encoding="utf-8").replace("\r\n", "\n")
+    EDITOR = (PAGE / "editor.js").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    def _function(self, name, source=None):
+        return (source or self.BY_HAND).split(f"function {name}(")[1].split("\n}\n")[0]
+
+    def test_a_lines_panel_offers_it_and_the_voice_track_marks_it(self):
+        assert "drawLinePause(line);" in self._function("drawLinePanel", self.EDITOR)
+        assert "drawPauseMarks();" in self._function("drawVoice", self.EDITOR)
+        assert "loadPauses();" in self._function("loadDirection", self.EDITOR)
+
+    def test_the_player_drops_the_old_narration_file(self):
+        setting = self._function("setPause")
+        assert "/pauses/${line.index}" in setting
+        assert '"take=" + Date.now()' in setting
+        # Through run(): the timeline is read again, since everything moved.
+        assert "await run(" in setting
+
+    def test_it_says_what_cannot_be_taken_out_and_why_it_is_refused(self):
+        panel = self._function("drawLinePause")
+        assert "pause.recorded > 0" in panel and "retakeRefusal()" in panel
+        assert "found.can === false ? found.why" in panel
+        assert "a pause goes between two lines" in panel

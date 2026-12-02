@@ -1664,6 +1664,25 @@ body {
 }
 .dir-hit:hover { background: #ffd67a; }
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
+/* A pause in the narration: the silence in the gap after a line. */
+.pause-mark {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  box-sizing: border-box;
+  border: 1px dashed #d9b25a;
+  border-radius: 3px;
+  color: #f3e6c4;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(217, 178, 90, .12);
+}
+.pause-mark:hover { background: rgba(217, 178, 90, .3); }
+.pause-mark.recorded { border-color: var(--line); color: var(--muted); background: none; }
 /* The direction by hand: every piece is a clip that is picked up. */
 .dir-item { cursor: grab; touch-action: none; user-select: none; }
 .dir-item.dragging { cursor: grabbing; opacity: .8; z-index: 3; }

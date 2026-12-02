@@ -1147,6 +1147,12 @@ class TitleCardRequest(BaseModel):
     subtitle: Optional[str] = None
 
 
+class LinePauseRequest(BaseModel):
+    """How much silence is spliced in after a narration line; 0 takes it out."""
+
+    seconds: float = Field(ge=0, le=10)
+
+
 class DirectionItemRequest(BaseModel):
     """A piece of direction made or changed in the editor: a title, a stat,
     an impact, a stretch with the music out or with ambience under it.

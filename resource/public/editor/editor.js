@@ -4608,6 +4608,7 @@ function drawVoice() {
     bar.title += "\nDouble-click to edit this caption";
     ui.audioTrack.appendChild(bar);
   });
+  drawPauseMarks();
 }
 
 /* ---------- one narration line ----------
@@ -4783,6 +4784,8 @@ function drawLinePanel(line) {
     again.appendChild(wait);
   }
   ui.inspBody.appendChild(again);
+
+  drawLinePause(line);
 
   const out = inspectorGroup("Delete it");
   const outNote = document.createElement("p");
@@ -6829,6 +6832,8 @@ async function loadDirection() {
   }
   if (taskId !== state.taskId) return;
   showDirection(found);
+  // The pauses move with the narration too, and are read the same way.
+  loadPauses();
 }
 
 /** Take a direction as the server gave it and draw it everywhere. */
@@ -6976,6 +6981,7 @@ function drawCardPanel(card) {
 function forgetDirection() {
   clearTimeout(state.directionTimer);
   state.direction = null;
+  state.pauses = null;
   state.directionCard = "";
   prepareDirectionSounds();
   drawDirectionTrack();
