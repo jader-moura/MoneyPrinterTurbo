@@ -104,6 +104,43 @@ class TestEachMove:
         assert camera_moves._placed(0.4, 2.0) * 0.5 == pytest.approx(0.15)
 
 
+class TestItIsSmooth:
+    def test_a_pan_from_near_one_edge_moves_from_its_first_frame(self):
+        """Its points are near the edges, where the window is pinned. Eased
+        between the points it stood still at the start and then jerked away;
+        it travels between where the window can sit instead."""
+        camera = _camera("pan", x=0.1, y=0.5, x2=0.9, y2=0.5)
+        places = [camera_moves.window(camera, at / 30, 4.0)[1] for at in range(121)]
+        steps = [b - a for a, b in zip(places, places[1:])]
+        assert places[0] == 0.0 and places[-1] == 1.0
+        # Moving by the third frame, and never faster from one frame to the
+        # next than an eased move is.
+        assert steps[2] > 0
+        assert max(abs(b - a) for a, b in zip(steps, steps[1:])) < 0.002
+
+    def test_a_push_in_never_steps_back_and_never_lurches(self):
+        camera = _camera("push_in")
+        scales = [camera_moves.window(camera, at / 30, 4.0)[0] for at in range(121)]
+        steps = [b - a for a, b in zip(scales, scales[1:])]
+        assert min(steps) >= 0
+        assert max(abs(b - a) for a, b in zip(steps, steps[1:])) < 0.001
+
+    def test_a_drift_is_small_and_slow(self):
+        camera = _camera("drift", x=0.5, y=0.5, amount=0.3)
+        seen = [camera_moves.window(camera, at / 30, 8.0) for at in range(240)]
+        across = [x for _, x, _ in seen]
+        # Under a hundredth of the frame from one frame to the next.
+        assert max(abs(b - a) for a, b in zip(across, across[1:])) < 0.01
+
+    def test_the_frame_held_across_a_cut_keeps_the_move_it_had(self):
+        """Held plain, a scene that had pushed in jumped back to the whole
+        picture for a moment at every cut: that was the shake."""
+        held = EDITOR.split("function holdCurrentFrame(")[1].split("\n}\n")[0]
+        assert 'ui.hold.style.transform = video.style.transform || "";' in held
+        assert 'ui.hold.style.filter = video.style.filter || "";' in held
+        assert 'ui.hold.style.transformOrigin = "0 0";' in held
+
+
 class TestWhatIsKept:
     def test_none_is_none(self):
         assert camera_moves.checked(None) is None

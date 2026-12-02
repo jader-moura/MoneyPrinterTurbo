@@ -73,16 +73,21 @@ function cameraWindow(camera, at, seconds) {
     const snap = Math.min(CAMERA_SNAP_SECONDS, length);
     scale = 1 + amount * cameraEaseOut((time - (length - snap)) / snap);
   } else if (camera.move === "pan") {
+    // Between where the window can sit at each end, not between the points:
+    // see camera_moves.window.
     scale = Math.max(CAMERA_PAN_ZOOM, 1 + amount);
     const along = cameraEase(progress);
-    x += ((camera.x2 === undefined ? x : Number(camera.x2)) - x) * along;
-    y += ((camera.y2 === undefined ? y : Number(camera.y2)) - y) * along;
+    const x2 = camera.x2 === undefined ? x : Number(camera.x2);
+    const y2 = camera.y2 === undefined ? y : Number(camera.y2);
+    const from = [cameraPlaced(x, scale), cameraPlaced(y, scale)];
+    const to = [cameraPlaced(x2, scale), cameraPlaced(y2, scale)];
+    return [scale, from[0] + (to[0] - from[0]) * along, from[1] + (to[1] - from[1]) * along];
   } else {
     scale = Math.max(CAMERA_DRIFT_ZOOM, 1 + amount * 0.5);
-    const reach = 0.035;
-    x += reach * (0.6 * Math.sin(time * 1.7) + 0.4 * Math.sin(time * 2.9 + 1.3));
-    y += reach * (0.6 * Math.sin(time * 1.3 + 0.7) + 0.4 * Math.sin(time * 2.3 + 2.1));
-    scale *= 1 + 0.012 * Math.sin(time * 0.9 + 0.4);
+    const reach = 0.018;
+    x += reach * (0.6 * Math.sin(time * 1.1) + 0.4 * Math.sin(time * 1.9 + 1.3));
+    y += reach * (0.6 * Math.sin(time * 0.9 + 0.7) + 0.4 * Math.sin(time * 1.5 + 2.1));
+    scale *= 1 + 0.006 * Math.sin(time * 0.6 + 0.4);
   }
   return [scale, cameraPlaced(x, scale), cameraPlaced(y, scale)];
 }

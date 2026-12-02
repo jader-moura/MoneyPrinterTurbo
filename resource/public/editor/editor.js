@@ -6261,6 +6261,12 @@ function holdCurrentFrame() {
     ui.hold.height = video.videoHeight;
     ui.hold.getContext("2d").drawImage(video, 0, 0);
     ui.hold.style.objectFit = video.style.objectFit || "contain";
+    // Held as it was being shown: with the camera move and the effect that
+    // were on it. Held plain, a scene that had pushed in would jump back to
+    // the whole picture for a moment at every cut.
+    ui.hold.style.transformOrigin = "0 0";
+    ui.hold.style.transform = video.style.transform || "";
+    ui.hold.style.filter = video.style.filter || "";
     ui.hold.hidden = false;
   } catch { /* 画不了就照旧：黑一下，不挡播放 */ }
 }

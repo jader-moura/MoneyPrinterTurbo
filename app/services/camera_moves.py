@@ -149,17 +149,25 @@ def window(camera: dict, at: float, seconds: float) -> Tuple[float, float, float
         snap = min(_SNAP_SECONDS, seconds)
         scale = 1.0 + amount * _ease_out((at - (seconds - snap)) / snap)
     elif move == "pan":
+        # It travels between where the window can actually sit at each end,
+        # not between the two points: a point near the edge pins the window
+        # there, and easing between the points would leave it standing still
+        # at the start and then jerking away.
         scale = max(_PAN_ZOOM, 1.0 + amount)
         along = _ease(progress)
-        x += (float(camera.get("x2", x)) - x) * along
-        y += (float(camera.get("y2", y)) - y) * along
+        start = (_placed(x, scale), _placed(y, scale))
+        end = (_placed(float(camera.get("x2", x)), scale),
+               _placed(float(camera.get("y2", y)), scale))
+        return (scale, start[0] + (end[0] - start[0]) * along,
+                start[1] + (end[1] - start[1]) * along)
     else:  # drift
         scale = max(_DRIFT_ZOOM, 1.0 + amount * 0.5)
         # A few slow waves that never line up: a hand, not a machine.
-        reach = 0.035
-        x += reach * (0.6 * math.sin(at * 1.7) + 0.4 * math.sin(at * 2.9 + 1.3))
-        y += reach * (0.6 * math.sin(at * 1.3 + 0.7) + 0.4 * math.sin(at * 2.3 + 2.1))
-        scale *= 1.0 + 0.012 * math.sin(at * 0.9 + 0.4)
+        # Small and slow: it should be felt, not watched.
+        reach = 0.018
+        x += reach * (0.6 * math.sin(at * 1.1) + 0.4 * math.sin(at * 1.9 + 1.3))
+        y += reach * (0.6 * math.sin(at * 0.9 + 0.7) + 0.4 * math.sin(at * 1.5 + 2.1))
+        scale *= 1.0 + 0.006 * math.sin(at * 0.6 + 0.4)
     return scale, _placed(x, scale), _placed(y, scale)
 
 
