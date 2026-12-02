@@ -7038,7 +7038,8 @@ function musicDip(at) {
 
 function applyMusicLevel() {
   const level = Number.isFinite(state.musicLevel) ? state.musicLevel : 0.2;
-  ui.musicBed.volume = unit(level * musicDip(state.playhead));
+  ui.musicBed.volume = unit(
+    level * musicDip(state.playhead) * musicFade(state.playhead));
 }
 
 /** 准备好这条片子用得上的那几种声音；用不上的停掉、放掉。 */
@@ -7075,11 +7076,13 @@ function prepareDirectionSounds() {
   applyRate();
 }
 
-function strike(offset) {
+function strike(offset, volume) {
   const sounds = directionSounds;
   if (!sounds.hits.length) return;
   const hit = sounds.hits[sounds.turn % sounds.hits.length];
   sounds.turn += 1;
+  // An impact made by hand can be quieter than usual.
+  hit.volume = volume === undefined ? 1 : unit(volume);
   try { hit.currentTime = Math.max(0, offset); } catch { /* 元数据未就绪 */ }
   hit.play().catch(() => {});
 }
@@ -7109,7 +7112,7 @@ function soundDirection() {
   for (const bed of (found && found.beds) || []) {
     const audio = sounds.beds[bed.kind];
     if (!audio) continue;
-    const level = envelopeAt(bed, at);
+    const level = envelopeAt(bed, at) * bedLevelAt(bed.kind, at);
     audio.volume = level;
     if (state.playing && level > 0) {
       if (audio.paused) audio.play().catch(() => {});
@@ -7122,9 +7125,11 @@ function soundDirection() {
   if (!state.playing || !found || !(found.hits || []).length) return;
   // 往回走了、或者一下子跳了一截，就是拖动过：按新位置重新接上。
   if (at < before || at - before > 0.5) { startHitsUnder(at); return; }
-  for (const hit of found.hits) {
-    if (hit > before && hit <= at) strike(0);
-  }
+  found.hits.forEach((hit, number) => {
+    if (hit > before && hit <= at) {
+      strike(0, levelFactor((found.hit_levels || [])[number]));
+    }
+  });
 }
 
 /** 这一刻该在画面上的片名和标题卡。位置、字号、淡入淡出都照成片的数。 */
@@ -7452,6 +7457,8 @@ function drawMusicTrack() {
   }
   bar.addEventListener("click", openMusic);
   ui.musicLane.appendChild(bar);
+  // Its level and its fades, to drag (editor-audio.js).
+  decorateMusicBar(bar);
   drawWaves();
 }
 

@@ -1664,6 +1664,46 @@ body {
 }
 .dir-hit:hover { background: #ffd67a; }
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
+/* The music's level and fades, on its bar. The track is as tall as the Voice
+   track, so the line has room to be dragged. */
+#music-lane, #music-cell { height: 46px; }
+.music-shape {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+.music-shape polyline {
+  fill: none;
+  stroke: #9ff0c0;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.music-level {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9px;
+  margin-top: -4px;
+  cursor: ns-resize;
+  z-index: 3;
+}
+.music-level:hover { background: rgba(159, 240, 192, .25); }
+.music-fade {
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  margin: 0 -4px;
+  border-radius: 50%;
+  background: #9ff0c0;
+  border: 1px solid #1b2a23;
+  cursor: ew-resize;
+  z-index: 4;
+}
+.music-fade:hover { background: #fff; }
 /* Several scenes chosen at once (the selected one keeps its own look). */
 .clip.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .clip.picked:not(.selected)::after {

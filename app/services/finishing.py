@@ -374,6 +374,16 @@ def _music_file(params: VideoParams, override: Optional[str]) -> str:
     return video_service.get_bgm_file(bgm_type=params.bgm_type, bgm_file=params.bgm_file)
 
 
+def _fade_seconds(params: VideoParams, name: str, default: float) -> float:
+    """How long the music takes to come in or go out; a video made before
+    there was a choice has the usual length."""
+    try:
+        seconds = float(getattr(params, name, None))
+    except (TypeError, ValueError):
+        return default
+    return min(20.0, max(0.0, seconds))
+
+
 def _cut_sounds(params: VideoParams, times, names) -> dict[str, List[float]]:
     if not times or float(params.transition_sound_volume or 0) <= 0:
         return {}
@@ -402,6 +412,9 @@ def mix_graph(
     hits: Optional[Tuple[int, Sequence[float]]] = None,
     beds: Sequence[Tuple[int, Sequence[Tuple[float, float]]]] = (),
     score: Optional[Tuple[int, float, float]] = None,
+    music_fade_in: float = 0.0,
+    music_fade_out: float = 3.0,
+    hit_gains: Sequence[float] = (),
 ) -> str:
     """混音那张滤镜图。输入 0 是旁白，1 是配乐（有的话），后面是转场音效。
 
@@ -412,6 +425,11 @@ def mix_graph(
     the second its title lands on. The music then starts from its beginning
     just after the title instead of at the first frame, and the score gives
     way a little under the narration.
+
+    ``music_fade_in`` and ``music_fade_out`` are how long the music takes to
+    come in at the start and to go out at the end. ``hit_gains`` is the dB
+    each impact of ``hits`` is moved by (none = all at the usual level), and
+    an entry of ``beds`` may carry a third value, the dB of that ambience.
 
     出来两路一样的：``[mix]`` 写成文件，``[meter]`` 只是量响度。
     """
@@ -445,13 +463,17 @@ def mix_graph(
             enters = score[2] + _MUSIC_AFTER_TITLE_SECONDS
             music.append(f"adelay={int(round(enters * 1000))}:all=1")
             music.append(f"afade=t=in:st={enters:.3f}:d={_MUSIC_IN_SECONDS:.1f}")
+        elif music_fade_in > 0:
+            # Under a cold-open score the music already comes in after the title.
+            music.append(f"afade=t=in:st=0:d={min(music_fade_in, duration / 2):.3f}")
         riding = sound_design.music_filter(music_off)
         if riding:
             music.append(riding)
         # 淡的是整条时间线的结尾，不是每一遍循环的结尾。
-        fade = min(3.0, duration / 2)
+        fade = min(max(0.0, music_fade_out), duration / 2)
         music.append(f"atrim=duration={duration:.3f}")
-        music.append(f"afade=t=out:st={max(0.0, duration - fade):.3f}:d={fade:.3f}")
+        if fade > 0:
+            music.append(f"afade=t=out:st={max(0.0, duration - fade):.3f}:d={fade:.3f}")
         parts.append(f"[1:a]{','.join(music)}[bed]")
         if ducking:
             # 压七八个分贝：旁白底下还听得见有音乐，停顿里它自己浮上来。
@@ -463,27 +485,30 @@ def mix_graph(
             parts.append("[key]anullsink")
             parts.append("[bed]anull[music]")
         layers.append("[music]")
-    for input_index, windows in beds:
+    for input_index, windows, *bed_gain in beds:
         if not windows:
             continue
+        louder = f"volume={_decibels(bed_gain[0])}," if bed_gain and bed_gain[0] else ""
         parts.append(
             f"[{input_index}:a]{_STEREO_48K},{sound_design.bed_filter(windows)},"
-            f"atrim=duration={duration:.3f}[amb{input_index}]"
+            f"{louder}atrim=duration={duration:.3f}[amb{input_index}]"
         )
         layers.append(f"[amb{input_index}]")
-    placed = [(index, times, max(0.0, cut_volume)) for index, times in cut_sounds]
+    placed = [(index, times, max(0.0, cut_volume), ()) for index, times in cut_sounds]
     if hits and hits[1]:
-        placed.append((hits[0], hits[1], 1.0))
-    for input_index, times, volume in placed:
+        placed.append((hits[0], hits[1], 1.0, tuple(hit_gains)))
+    for input_index, times, volume, gains in placed:
         names = [f"[cut{input_index}x{n}]" for n in range(len(times))]
         parts.append(
             f"[{input_index}:a]{_STEREO_48K},volume={volume:.3f},"
             f"asplit={len(times)}{''.join(f'[raw{input_index}x{n}]' for n in range(len(times)))}"
         )
         for n, at in enumerate(times):
+            moved = (f",volume={_decibels(gains[n])}"
+                     if n < len(gains) and gains[n] else "")
             parts.append(
                 f"[raw{input_index}x{n}]adelay={max(0, int(round(at * 1000)))}:all=1"
-                f"{names[n]}"
+                f"{moved}{names[n]}"
             )
         layers.extend(names)
     mixed = "".join(layers)
@@ -730,6 +755,13 @@ class Direction:
     # A score from the first frame up to the title: ``(the second the title
     # appears, the seconds the pictures change before it)``.
     score: Optional[Tuple[float, List[float]]] = None
+    # Made by hand, an impact or an ambience can be louder or quieter than
+    # usual. ``hit_gains``: ``{second: dB}`` for the impacts that are;
+    # ``bed_groups``: ``[(kind, dB, windows)]``, every ambience window by its
+    # level (empty = all of ``beds`` at the usual level).
+    hit_gains: dict = field(default_factory=dict)
+    bed_groups: List[Tuple[str, float, List[Tuple[float, float]]]] = field(
+        default_factory=list)
 
     @property
     def sounds(self) -> bool:
@@ -857,10 +889,28 @@ def _settled(found: Direction, duration: float) -> Direction:
         if not hits or at - hits[-1] > 0.2:
             hits.append(at)
     found.hits = hits
+    found.hit_gains = {at: found.hit_gains[at] for at in hits if at in found.hit_gains}
     found.music_off = sound_design.merged(found.music_off, gap=4.0)
     found.beds = {kind: sound_design.merged(windows, gap=2.0)
                   for kind, windows in found.beds.items()}
+    found.bed_groups = [
+        (kind, level, sound_design.merged(windows, gap=2.0))
+        for kind, level, windows in found.bed_groups if windows]
     return found
+
+
+#: How far from its usual level a piece made by hand may be set, in dB.
+LEVEL_RANGE = (-18.0, 6.0)
+
+
+def piece_level(entry: dict) -> float:
+    """The level a piece of direction made by hand asks for, in dB (0 = the
+    usual one), kept inside :data:`LEVEL_RANGE`."""
+    try:
+        level = float(entry.get("level") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return min(LEVEL_RANGE[1], max(LEVEL_RANGE[0], level))
 
 
 def _timelines(
@@ -1036,6 +1086,7 @@ def direct_by_hand(
     if not words:
         return found
     sound = setting("sound_design")
+    levelled: dict = {}
     for entry, start, end in placed_entries(entries, words):
         kind = str(entry.get("kind") or "")
         if start is None:
@@ -1072,10 +1123,15 @@ def direct_by_hand(
             continue
         elif kind == "impact":
             found.hits.append(start)
+            if piece_level(entry):
+                found.hit_gains[start] = piece_level(entry)
         elif kind == "music_off":
             found.music_off.append((start, end))
         elif kind == "ambience" and entry.get("sound") in sound_design.BED_RMS_DB:
             found.beds.setdefault(entry["sound"], []).append((start, end))
+            levelled.setdefault((entry["sound"], piece_level(entry)), []).append((start, end))
+    found.bed_groups = [
+        (kind, level, windows) for (kind, level), windows in sorted(levelled.items())]
     return _settled(found, duration)
 
 
@@ -1375,6 +1431,9 @@ def editor_direction(
             for card in cards
         ],
         "hits": [round(at, 3) for at in direction.hits],
+        # dB each of them is moved by, in the same order.
+        "hit_levels": [direction.hit_gains.get(at, 0.0) for at in direction.hits],
+        "level_range": list(LEVEL_RANGE),
         "score": ({"until": round(direction.score[0], 3),
                    "cuts": [round(at, 3) for at in direction.score[1]]}
                   if direction.score else None),
@@ -1599,13 +1658,17 @@ def render(
             hit_input = (next_input, direction.hits)
             next_input += 1
         bed_inputs = []
-        for kind, windows in direction.beds.items():
+        # Ambience made by hand comes by level: one input for each level of
+        # each kind, since an input can only be read once in the graph.
+        bed_groups = direction.bed_groups or [
+            (kind, 0.0, windows) for kind, windows in direction.beds.items()]
+        for kind, level, windows in bed_groups:
             if not windows:
                 continue
             made.append(sound_design.write_wav(
                 temporary(f".finish-{kind}-", ".wav"), sound_design.bed(kind)))
             inputs += ["-stream_loop", "-1", "-i", made[-1]]
-            bed_inputs.append((next_input, windows))
+            bed_inputs.append((next_input, windows, level))
             next_input += 1
         score_input = None
         if direction.score:
@@ -1625,6 +1688,9 @@ def render(
             voice_processing=voice_processing, ducking=setting("music_ducking"),
             music_off=direction.music_off if music else (),
             hits=hit_input, beds=bed_inputs, score=score_input,
+            music_fade_in=_fade_seconds(params, "bgm_fade_in", 0.0),
+            music_fade_out=_fade_seconds(params, "bgm_fade_out", 3.0),
+            hit_gains=[direction.hit_gains.get(at, 0.0) for at in direction.hits],
         )
         measured = _loudness_report(_run(
             [*inputs, "-filter_complex", graph, "-map", "[mix]", "-c:a", "pcm_s24le",

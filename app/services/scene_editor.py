@@ -3406,6 +3406,18 @@ def set_cut_sound(
 RANDOM_BACKGROUND = "random"
 
 
+#: The longest the music may take to come in or to go out, in seconds.
+MUSIC_FADE_LONGEST = 20.0
+
+
+def _music_fade(value: Any, default: float) -> float:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return default
+    return min(MUSIC_FADE_LONGEST, max(0.0, seconds))
+
+
 def background_music(task_id: str) -> dict:
     """这条片子的背景音乐：选了什么、多响，以及这台机器上有哪些可选。"""
     params = load_params(task_id)
@@ -3426,6 +3438,10 @@ def background_music(task_id: str) -> dict:
         ),
         "kind": kind,
         "volume": float(getattr(params, "bgm_volume", 0.0) or 0.0),
+        # How long it takes to come in and to go out, in seconds.
+        "fade_in": _music_fade(getattr(params, "bgm_fade_in", None), 0.0),
+        "fade_out": _music_fade(getattr(params, "bgm_fade_out", None), 3.0),
+        "longest_fade": MUSIC_FADE_LONGEST,
         "tracks": [os.path.basename(path) for path in tracks],
         # 上传的曲子存成一串 UUID：这是它们原来的名字，给下拉框显示用。
         "names": bgm.uploaded_bgm_names(),
@@ -3439,6 +3455,8 @@ def set_background_music(
     *,
     track: str | None = None,
     volume: float | None = None,
+    fade_in: float | None = None,
+    fade_out: float | None = None,
 ) -> dict:
     """换掉这条片子的背景音乐，或者调它的音量。
 
@@ -3494,6 +3512,19 @@ def set_background_music(
                     f"the music volume must be between 0 and 1, got {level}"
                 )
             stored["bgm_volume"] = round(level, 3)
+
+        for key, seconds in (("bgm_fade_in", fade_in), ("bgm_fade_out", fade_out)):
+            if seconds is None:
+                continue
+            try:
+                seconds = float(seconds)
+            except (TypeError, ValueError) as exc:
+                raise SceneError("a music fade is a number of seconds") from exc
+            if not 0.0 <= seconds <= MUSIC_FADE_LONGEST:
+                raise SceneError(
+                    f"a music fade is between 0 and {MUSIC_FADE_LONGEST:g} "
+                    f"seconds, got {seconds:g}")
+            stored[key] = round(seconds, 2)
 
         if not task_artifacts.patch_script_data(task_id, params=stored):
             raise SceneError("failed to save the background music")

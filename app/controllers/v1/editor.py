@@ -1263,7 +1263,7 @@ def _item_fields(body: DirectionItemRequest) -> dict:
     return {
         "text": body.text, "tagline": body.tagline, "on": body.on,
         "score": body.score, "figure": body.figure, "caption": body.caption,
-        "sound": body.sound,
+        "sound": body.sound, "level": body.level,
     }
 
 
@@ -1365,7 +1365,8 @@ def update_background_music(
         task_id,
         request_id,
         lambda: scene_editor.set_background_music(
-            task_id, track=body.track, volume=body.volume
+            task_id, track=body.track, volume=body.volume,
+            fade_in=body.fade_in, fade_out=body.fade_out,
         ),
     )
     return utils.get_response(200, data)

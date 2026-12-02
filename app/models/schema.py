@@ -254,6 +254,11 @@ class VideoParams(BaseModel):
     bgm_type: Optional[str] = "random"
     bgm_file: Optional[str] = ""
     bgm_volume: Optional[float] = Field(default=0.2, allow_inf_nan=False)
+    # How long the music takes to come in at the start and to go out at the
+    # end, in seconds. Set on the editor's Music track; only a video with a
+    # Finish look is mixed with them.
+    bgm_fade_in: Optional[float] = Field(default=0.0, allow_inf_nan=False)
+    bgm_fade_out: Optional[float] = Field(default=3.0, allow_inf_nan=False)
     # 视频配乐供应商共用提示词，WebUI 新任务统一写入该字段。保留下面的
     # Sonilo 专用字段以兼容旧任务记录和现有 CLI 参数。
     video_music_prompt: str = Field(default="", max_length=2000)
@@ -1179,6 +1184,8 @@ class DirectionItemRequest(BaseModel):
     figure: Optional[str] = None
     caption: Optional[str] = None
     sound: Optional[str] = None
+    # How much louder or quieter than usual an impact or an ambience is, in dB.
+    level: Optional[float] = None
 
 
 class SubtitleEditRequest(BaseModel):
@@ -1196,6 +1203,9 @@ class BackgroundMusicRequest(BaseModel):
 
     track: Optional[str] = None
     volume: Optional[float] = None
+    # Seconds the music takes to come in and to go out.
+    fade_in: Optional[float] = None
+    fade_out: Optional[float] = None
 
 
 class BackgroundMusicData(BaseModel):

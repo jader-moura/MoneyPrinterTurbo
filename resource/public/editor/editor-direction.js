@@ -313,7 +313,8 @@ function saveDirectionItem(item) {
   const body = item.kind === "title"
     ? { text: item.text, tagline: item.tagline, on: item.on, score: !!item.score }
     : item.kind === "stat" ? { figure: item.figure, caption: item.caption }
-      : item.kind === "ambience" ? { sound: item.sound } : {};
+      : item.kind === "ambience" ? { sound: item.sound, level: Number(item.level) || 0 }
+        : item.kind === "impact" ? { level: Number(item.level) || 0 } : {};
   if (item.fresh) {
     addDirectionItem({ ...body, kind: item.kind, time: Number(item.start.toFixed(3)) });
   } else {
@@ -391,6 +392,7 @@ function drawDirectionItemPanel(item) {
     field("What it counts (optional)", "caption", "found in her garden in three days");
   } else if (item.kind === "ambience") {
     choice("Sound", "sound", [["wind", "Wind"], ["room", "Room tone"]]);
+    drawLevelField(says, item);
   } else {
     const what = document.createElement("p");
     what.className = "hint";
@@ -398,6 +400,7 @@ function drawDirectionItemPanel(item) {
       ? "One low hit, landing exactly here."
       : "The music fades out a moment before this stretch and comes back after it.";
     says.appendChild(what);
+    if (item.kind === "impact") drawLevelField(says, item);
   }
   ui.inspBody.appendChild(says);
 
@@ -427,7 +430,7 @@ function drawDirectionItemPanel(item) {
 
   const row = document.createElement("div");
   row.className = "row";
-  if (item.fresh || item.kind !== "impact" && item.kind !== "music_off") {
+  if (item.fresh || item.kind !== "music_off") {
     save = button(item.fresh ? `Add the ${kind.name.toLowerCase()}` : "Save", "small",
       () => saveDirectionItem(item));
     save.disabled = !complete();

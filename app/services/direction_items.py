@@ -142,7 +142,20 @@ def _worded(kind: str, fields: dict, entry: dict) -> None:
         if given("caption") or "caption" not in entry:
             entry["caption"] = _text(
                 fields.get("caption"), "the caption", scene_plan._STAT_CAPTION_CHARS, False)
-    elif kind == "ambience":
+    if kind in ("impact", "ambience") and given("level"):
+        try:
+            level = float(fields.get("level"))
+        except (TypeError, ValueError) as exc:
+            raise DirectionError("the level is a number of decibels") from exc
+        low, high = finishing.LEVEL_RANGE
+        if not low <= level <= high:
+            raise DirectionError(
+                f"the level is between {low:g} and {high:+g} dB, got {level:g}")
+        if abs(level) < 0.05:
+            entry.pop("level", None)
+        else:
+            entry["level"] = round(level, 1)
+    if kind == "ambience":
         if given("sound") or "sound" not in entry:
             sound = str(fields.get("sound") or "").strip().lower()
             if sound not in sound_design.BED_RMS_DB:
