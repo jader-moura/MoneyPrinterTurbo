@@ -51,6 +51,7 @@ const ui = {
   dirTlDate: el("dir-tl-date"), dirTlLabel: el("dir-tl-label"),
   directionLane: el("direction-lane"), directionCell: el("direction-cell"),
   addDirection: el("add-direction"), directionMenu: el("direction-menu"),
+  snap: el("snap"), snapGuide: el("snap-guide"),
   yt: el("yt"), subsYt: el("subs-yt"), subsSafe: el("subs-safe"),
   captionPanel: el("caption-panel"), captionText: el("caption-text"),
   captionWhen: el("caption-when"), captionSave: el("caption-save"),
@@ -3181,6 +3182,8 @@ ui.pace.addEventListener("click", () => run("Matching the pictures to the narrat
 }));
 ui.deleteScene.addEventListener("click", deleteSelected);
 initDirectionEditing();
+initSnapping();
+initWaves();
 
 /** 这一下键盘是打给时间线的，还是打给一个输入框的。
     在框里打字时空格就是空格、Delete 就是删字——抢过来会毁掉用户正在写的
@@ -4609,6 +4612,7 @@ function drawVoice() {
     ui.audioTrack.appendChild(bar);
   });
   drawPauseMarks();
+  drawWaves();
 }
 
 /* ---------- one narration line ----------
@@ -6149,6 +6153,8 @@ function startTrim(event) {
   const clip = ui.videoTrack.querySelector(`.clip[data-index="${index}"]`);
   let nextTrimStart = startTrimStart;
   let nextSpan = startSpan;
+  // Where this picture starts on the timeline: its end is what snaps.
+  const startsAt = sceneOffsets()[index] || 0;
 
   const onMove = (move) => {
     const deltaSeconds = (move.clientX - startX) / state.pxPerSecond;
@@ -6162,6 +6168,10 @@ function startTrim(event) {
       // so its last one is held for the rest, in the finished video and in
       // the preview alike (a player stops on the last frame of a file).
       nextSpan = Math.max(MIN_DURATION, startSpan + deltaSeconds);
+      // Its end catches on the narration lines, the playhead and the
+      // direction; not on the pictures, which move with it.
+      nextSpan = Math.max(MIN_DURATION,
+        snapTime(startsAt + nextSpan, move, { scenes: false }) - startsAt);
     } else {
       // 拖左把手是"改入点同时保持出点不动"，所以时长要反向跟着变。
       const shift = deltaSeconds * state.speed;
@@ -6175,6 +6185,7 @@ function startTrim(event) {
   const onUp = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    hideSnapGuide();
     if (Math.abs(nextSpan - startSpan) < 0.05
       && Math.abs(nextTrimStart - startTrimStart) < 0.05) {
       drawClips();
@@ -6568,12 +6579,12 @@ for (const track of [ui.ruler, ui.audioTrack]) {
   track.addEventListener("pointerdown", (event) => {
     const rect = track.getBoundingClientRect();
     const secondsAt = (clientX) => (clientX - rect.left) / state.pxPerSecond;
-    scrubTo(secondsAt(event.clientX));
+    scrubTo(snapScrub(secondsAt(event.clientX), event));
 
     // 指针捕获：拖出轨道范围（往上拖到素材区、往下拖出窗口）也继续跟手，
     // 松开才停。没有它的话指针一离开轨道就不再收到事件，播放头卡在半路。
     try { track.setPointerCapture(event.pointerId); } catch { /* 老浏览器 */ }
-    const onMove = (move) => scrubTo(secondsAt(move.clientX));
+    const onMove = (move) => scrubTo(snapScrub(secondsAt(move.clientX), move));
     const onUp = () => {
       track.removeEventListener("pointermove", onMove);
       track.removeEventListener("pointerup", onUp);
@@ -7421,6 +7432,7 @@ function drawMusicTrack() {
   }
   bar.addEventListener("click", openMusic);
   ui.musicLane.appendChild(bar);
+  drawWaves();
 }
 
 /* 预览时跟着旁白一起放的那一条配乐。

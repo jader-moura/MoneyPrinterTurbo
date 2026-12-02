@@ -85,6 +85,7 @@ from app.services import direction_preview
 from app.services import narration_pauses
 from app.services import narration_retake
 from app.services import title_cards
+from app.services import waveform
 from app.services import new_video
 from app.services import picture_shelf
 from app.services import reference_image
@@ -1090,6 +1091,50 @@ def stream_background_music(request: Request, name: str = Path(..., description=
             task_id="", status_code=404, message=f"{request_id}: no such music file"
         )
     return FileResponse(resolved)
+
+
+def _waveform(task_id: str, request_id: str, path: str):
+    try:
+        return utils.get_response(200, waveform.peaks(path))
+    except waveform.WaveformError as exc:
+        raise HttpException(
+            task_id=task_id, status_code=404, message=f"{request_id}: {exc}"
+        ) from exc
+
+
+@router.get(
+    "/music/{name}/waveform",
+    summary="The shape of a background music file, for the timeline to draw",
+)
+def read_music_waveform(request: Request, name: str = Path(..., description="File name")):
+    request_id = base.get_task_id(request)
+    try:
+        resolved = bgm_service.resolve_bgm_file(name)
+    except ValueError as exc:
+        raise HttpException(
+            task_id="", status_code=400, message=f"{request_id}: {exc}"
+        ) from exc
+    return _waveform("", request_id, resolved)
+
+
+@router.get(
+    "/tasks/{task_id}/waveform",
+    summary="The shape of the narration, for the timeline to draw",
+)
+def read_narration_waveform(request: Request, task_id: str = Path(..., description="Task ID")):
+    """How loud the narration is, forty times a second, from 0 to 100. Kept
+    until the narration changes."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    payload = scene_manifest.load_raw(task_id)
+    try:
+        audio = scene_manifest.resolve_task_file(task_id, payload.get("audio_file"))
+    except scene_manifest.SceneError as exc:
+        raise HttpException(
+            task_id=task_id, status_code=404,
+            message=f"{request_id}: this video has no narration yet",
+        ) from exc
+    return _waveform(task_id, request_id, audio)
 
 
 @router.get(

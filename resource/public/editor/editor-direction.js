@@ -147,13 +147,18 @@ function startDirectionDrag(event, item, mode) {
     if (refused) return;
     dragged = true;
     const seconds = by / px;
+    // Each edge that moves catches on what is on the timeline (editor-snap.js).
+    const others = { item: item.id };
     if (mode === "move") {
-      start = Math.max(0, Math.min(total - length, item.start + seconds));
+      start = snapSpan(item.start + seconds, length, move, others);
+      start = Math.max(0, Math.min(total - length, start));
       end = start + length;
     } else if (mode === "start") {
-      start = Math.max(0, Math.min(item.end - DIRECTION_SHORTEST, item.start + seconds));
+      start = snapTime(item.start + seconds, move, others);
+      start = Math.max(0, Math.min(item.end - DIRECTION_SHORTEST, start));
     } else {
-      end = Math.max(item.start + DIRECTION_SHORTEST, Math.min(total, item.end + seconds));
+      end = snapTime(item.end + seconds, move, others);
+      end = Math.max(item.start + DIRECTION_SHORTEST, Math.min(total, end));
     }
     mark.classList.add("dragging");
     mark.style.left = start * px + "px";
@@ -163,6 +168,7 @@ function startDirectionDrag(event, item, mode) {
   const onUp = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    hideSnapGuide();
     if (!dragged) {
       if (refused) say(refused, "warn");
       openDirectionItem(item);

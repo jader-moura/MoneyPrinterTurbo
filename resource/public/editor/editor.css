@@ -1664,6 +1664,31 @@ body {
 }
 .dir-hit:hover { background: #ffd67a; }
 /* 还在算位置、或者这条片子出片时不会做：一条虚线说明原因。 */
+/* The sound itself, drawn over the Voice and Music bars. Only as wide as the
+   window onto the timeline; it never takes a click from what is under it. */
+/* The Voice track is taller than the other short ones: its text sits at the
+   top and the shape of the voice has the rest. */
+#audio-track, #voice-cell { height: 46px; }
+#audio-track .voice-bar { line-height: 14px; }
+canvas.wave {
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+/* The edge something being dragged has caught on. */
+.snap-guide {
+  position: absolute;
+  top: 0;
+  bottom: 12px;
+  width: 1px;
+  background: #ffd24a;
+  box-shadow: 0 0 4px rgba(255, 210, 74, .8);
+  pointer-events: none;
+  z-index: 7;
+}
+.btn.toggle.on { border-color: var(--accent); color: var(--text); }
+.btn.toggle:not(.on) { opacity: .6; }
 /* A pause in the narration: the silence in the gap after a line. */
 .pause-mark {
   position: absolute;
