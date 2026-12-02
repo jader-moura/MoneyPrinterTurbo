@@ -464,6 +464,26 @@ def known(name: str) -> dict:
     raise SoundEffectError(f"no such sound effect: {name!r}")
 
 
+def _plain(text) -> str:
+    return "_".join("".join(
+        char if char.isalnum() else " " for char in str(text or "").lower()).split())
+
+
+def find(text) -> str:
+    """The catalogue's name for a sound written the way a person would:
+    its name (``riser_short``), its label ("Riser, 2 seconds") or, for a
+    recorded file, the file's name without its folder (``door_knock``)."""
+    wanted = _plain(text)
+    if not wanted:
+        raise SoundEffectError("no sound effect was named")
+    for entry in catalogue():
+        name = entry["name"]
+        stem = os.path.splitext(name.split("/")[-1].replace("file:", ""))[0]
+        if wanted in (_plain(name), _plain(entry["label"]), _plain(stem)):
+            return name
+    raise SoundEffectError(f"no such sound effect: {text!r}")
+
+
 def made_file(name: str) -> str:
     """A sound made here, as a WAV in the cache folder; written once. The
     file's name carries what it was made from, so a changed recipe is a new

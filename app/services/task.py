@@ -2738,6 +2738,9 @@ def _find_scenes_for_photos(task_id: str, params) -> None:
         maps = scene_editor.place_planned_maps(task_id, planned)
         if maps:
             logger.info(f"{maps} scenes of {task_id} show a map")
+        cameras = scene_editor.place_planned_cameras(task_id, planned)
+        if cameras:
+            logger.info(f"{cameras} scenes of {task_id} have a camera move")
         logger.info(
             f"the scene plan draws {named} of {len(planned)} scenes of "
             f"{task_id} from a photo"

@@ -883,8 +883,29 @@ def direct(
                         f"{cold_open_score.SHORTEST_SECONDS:g}")
             if sound and not found.score:
                 found.hits.append(landing)
+        # Effects on the picture (``moment_effects``): seen, so they do not
+        # wait on the sound design setting.
+        for effect in wanted.get("effects") or []:
+            name = str(effect.get("name") or "")
+            if name not in moment_effects.EFFECTS:
+                continue
+            if effect.get("at") == "whole":
+                span = (start, end)
+            else:
+                at = end if effect.get("at") == "end" else max(0.0, start - 0.05)
+                span = (at, at + float(
+                    effect.get("seconds") or moment_effects.EFFECTS[name][2]))
+            found.fx.append((span[0], min(span[1], duration), name,
+                             moment_effects.strength_of(effect.get("strength", 1.0))))
         if not sound:
             continue
+        # Sound effects of the catalogue (``sound_effects``): the point of
+        # each lands where the scene starts to be spoken, or where it ends.
+        for one in wanted.get("sounds") or []:
+            if one.get("name"):
+                found.effects.append((
+                    end + 0.05 if one.get("at") == "end" else max(0.0, start - 0.05),
+                    str(one["name"]), piece_level(one)))
         if wanted.get("impact") == "start":
             found.hits.append(max(0.0, start - 0.1))
         elif wanted.get("impact") == "end":
@@ -1198,6 +1219,11 @@ def seeded(direction: Direction, words: Sequence[ass_subtitles.Word]) -> List[di
     for kind in sorted(direction.beds):
         for start, end in direction.beds[kind]:
             one("ambience", start, end, sound=kind)
+    for at, name, level in direction.effects:
+        one("effect", at, sound=name, **({"level": level} if level else {}))
+    for start, end, name, strength in direction.fx:
+        one("fx", start, end, fx=name,
+            **({"strength": strength} if abs(strength - 1.0) >= 0.01 else {}))
     return entries
 
 

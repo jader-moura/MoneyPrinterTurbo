@@ -1540,6 +1540,30 @@ def place_map(task_id: str, index: Any, place: dict) -> dict:
         return scene
 
 
+def place_planned_cameras(task_id: str, planned: list) -> int:
+    """The camera moves the scene plan wrote, put on their scenes. Returns
+    how many. Done before the pictures are drawn: the move is applied when
+    the video is rendered, whatever the scene shows by then."""
+    wanted = {
+        position: (scene.get("direction") or {}).get("camera")
+        for position, scene in enumerate(planned or []) if isinstance(scene, dict)
+    }
+    wanted = {position: camera for position, camera in wanted.items() if camera}
+    if not wanted:
+        return 0
+    with _editing(task_id):
+        scenes = _scenes_or_fail(task_id)
+        placed = 0
+        for position, camera in wanted.items():
+            if position < len(scenes):
+                scenes[position]["camera"] = dict(camera)
+                placed += 1
+        # The program's doing, not an edit of the user's to undo.
+        with edit_history.automatic():
+            scene_manifest.save_scenes(task_id, scenes)
+        return placed
+
+
 def place_planned_maps(task_id: str, planned: list) -> int:
     """分镜里写了地图的那几段，现在就画上，返回画了几张。
 

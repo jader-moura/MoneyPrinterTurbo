@@ -74,6 +74,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import os
 from typing import Any, List, Optional, Tuple
 
 from app.services import locator_map
@@ -276,7 +277,168 @@ def _direction(entry: dict, number: int) -> dict:
             found["map"] = locator_map.checked(entry["map"], number)
         except locator_map.MapError as exc:
             raise ScenePlanError(str(exc)) from None
+
+    sounds = [_sound(value, number) for value in _several(entry, "sound", "sounds")]
+    if sounds:
+        found["sounds"] = sounds
+    effects = [_effect(value, number) for value in _several(entry, "effect", "effects")]
+    if effects:
+        found["effects"] = effects
+    if entry.get("camera") not in (None, "", False):
+        found["camera"] = _camera(entry["camera"], number)
     return found
+
+
+def _several(entry: dict, one: str, many: str) -> list:
+    """What a scene writes under ``"sound"`` or ``"sounds"``: one, or a list."""
+    found = []
+    for key in (one, many):
+        value = entry.get(key)
+        if value in (None, "", False):
+            continue
+        found.extend(value if isinstance(value, list) else [value])
+    return found
+
+
+def _named_at(value: Any, number: int, what: str) -> Tuple[str, str, dict]:
+    """``"boom"``, ``"boom@end"`` or ``{"name": "boom", "at": "end", ...}``."""
+    if isinstance(value, dict):
+        return _words(value.get("name")), _words(value.get("at")).lower(), value
+    if isinstance(value, str):
+        name, _, at = value.partition("@")
+        return _words(name), _words(at).lower(), {}
+    raise ScenePlanError(
+        f'scene {number}: a {what} is its name, like "{_EXAMPLES[what]}", or an '
+        'object with "name"')
+
+
+_EXAMPLES = {"sound": "riser_short", "effect": "flash"}
+
+
+def _sound(value: Any, number: int) -> dict:
+    """A sound effect of the catalogue on this scene (``sound_effects``)."""
+    from app.services import finishing, sound_effects
+
+    name, at, more = _named_at(value, number, "sound")
+    try:
+        found = {"name": sound_effects.find(name)}
+    except sound_effects.SoundEffectError:
+        raise ScenePlanError(
+            f"scene {number}: {name!r} is not a sound effect; run "
+            "`python -m app.services.scene_plan --catalogue` for the list"
+        ) from None
+    if at not in ("", "start", "end"):
+        raise ScenePlanError(
+            f'scene {number}: the sound\'s "at" is {at!r}; it is "start" or "end" '
+            "(of this scene's narration)")
+    found["at"] = at or "start"
+    if more.get("level") not in (None, ""):
+        try:
+            level = float(more["level"])
+        except (TypeError, ValueError):
+            raise ScenePlanError(
+                f"scene {number}: the sound's level is a number of decibels") from None
+        low, high = finishing.LEVEL_RANGE
+        if not low <= level <= high:
+            raise ScenePlanError(
+                f"scene {number}: the sound's level is {level:g} dB; it is "
+                f"between {low:g} and {high:+g}")
+        if abs(level) >= 0.05:
+            found["level"] = round(level, 1)
+    return found
+
+
+def _effect(value: Any, number: int) -> dict:
+    """An effect on the picture during this scene (``moment_effects``)."""
+    from app.services import moment_effects
+
+    name, at, more = _named_at(value, number, "effect")
+    try:
+        found = {"name": moment_effects.known(name)}
+    except moment_effects.EffectError:
+        raise ScenePlanError(
+            f"scene {number}: {name!r} is not an effect; it is one of "
+            f"{', '.join(moment_effects.EFFECTS)}") from None
+    lasting = moment_effects.EFFECTS[found["name"]][1] == "Stretches"
+    if at not in ("", "start", "end", "whole"):
+        raise ScenePlanError(
+            f'scene {number}: the effect\'s "at" is {at!r}; it is "start", "end" '
+            'or "whole" (the scene from its first word to its last)')
+    # A stretch (black and white) is on for the scene; a moment (a flash)
+    # lands where the scene starts.
+    found["at"] = at or ("whole" if lasting else "start")
+    if more.get("strength") not in (None, ""):
+        strength = moment_effects.strength_of(more["strength"])
+        if abs(strength - 1.0) >= 0.01:
+            found["strength"] = round(strength, 2)
+    if more.get("seconds") not in (None, "") and found["at"] != "whole":
+        try:
+            seconds = float(more["seconds"])
+        except (TypeError, ValueError):
+            raise ScenePlanError(
+                f"scene {number}: the effect's seconds is a number") from None
+        if not moment_effects.SHORTEST <= seconds <= moment_effects.LONGEST:
+            raise ScenePlanError(
+                f"scene {number}: the effect lasts {seconds:g} seconds; it is "
+                f"between {moment_effects.SHORTEST:g} and {moment_effects.LONGEST:g}")
+        found["seconds"] = round(seconds, 2)
+    return found
+
+
+def _camera(value: Any, number: int) -> dict:
+    """A camera move on this scene's picture (``camera_moves``)."""
+    from app.services import camera_moves
+
+    if isinstance(value, str):
+        value = {"move": value}
+    try:
+        found = camera_moves.checked(value)
+    except camera_moves.CameraError as exc:
+        raise ScenePlanError(f"scene {number}: {exc}") from None
+    if found is None:
+        raise ScenePlanError(
+            f'scene {number}: the camera needs a "move"; it is one of '
+            f"{', '.join(camera_moves.MOVES)}")
+    return found
+
+
+def catalogue() -> str:
+    """Everything a plan can name: the sound effects (the ones the app makes
+    and the recorded files on this machine), the effects on the picture and
+    the camera moves. What ``--catalogue`` prints."""
+    from app.services import camera_moves, moment_effects, sound_effects
+
+    lines = ["SOUND EFFECTS  (\"sound\": name, or {\"name\", \"at\": start|end, \"level\": dB})"]
+    group = ""
+    for sound in sound_effects.catalogue():
+        if sound["group"] != group:
+            group = sound["group"]
+            lines.append(f"  {group}")
+        name = sound["name"]
+        if name.startswith("file:"):
+            name = os.path.splitext(name.split("/")[-1])[0]
+        lines.append(
+            f"    {name:<22} {sound['label']}, {sound['seconds']:g}s"
+            + (", leads up to the moment and ends on it"
+               if sound["lands"] >= sound["seconds"] - 0.05
+               else ", passes through the moment" if sound["lands"] > 0 else ""))
+    lines.append("")
+    lines.append("EFFECTS ON THE PICTURE  (\"effect\": name, or {\"name\", \"at\": "
+                 "start|end|whole, \"strength\": 0.5 to 1.5, \"seconds\"})")
+    group = ""
+    for name, (label, heading, seconds, what) in moment_effects.EFFECTS.items():
+        if heading != group:
+            group = heading
+            lines.append(f"  {heading}")
+        lines.append(f"    {name:<22} {label}: {what}"
+                     + (f" About {seconds:g}s." if heading == "Moments" else ""))
+    lines.append("")
+    lines.append("CAMERA MOVES  (\"camera\": {\"move\", \"x\", \"y\", \"amount\": 0.08 to 0.8}; "
+                 "x and y are 0 to 1 from the top left)")
+    for name, (label, what, two) in camera_moves.MOVES.items():
+        lines.append(f"    {name:<22} {label}: {what}"
+                     + (' Also "x2", "y2".' if two else ""))
+    return "\n".join(lines)
 
 
 def _title(data: dict, scenes: List[dict]) -> None:
@@ -712,7 +874,8 @@ def directed(plan_scenes: Any) -> bool:
 
 #: 给一条已经做出来的片子补导演项时，一段上能写的那几样。
 _REDIRECT_FIELDS = ("card", "stat", "impact", "music", "ambience", "pause_after",
-                    "map", "timeline")
+                    "map", "timeline", "sound", "sounds", "effect", "effects",
+                    "camera")
 
 
 def _scene_numbers(key: Any, total: int) -> List[int]:
@@ -851,6 +1014,12 @@ def outline(plan_scenes: List[dict]) -> str:
             marks.append("music off")
         if direction.get("ambience"):
             marks.append(direction["ambience"])
+        for sound in direction.get("sounds") or []:
+            marks.append(f"sound {sound['name'].split('/')[-1]} at {sound['at']}")
+        for effect in direction.get("effects") or []:
+            marks.append(f"effect {effect['name']} ({effect['at']})")
+        if direction.get("camera"):
+            marks.append(f"camera {direction['camera']['move']}")
         if direction.get("pause_after"):
             marks.append(f"pause {direction['pause_after']:g}s")
         lines.append(
@@ -1072,6 +1241,14 @@ def report(plan: dict) -> str:
         if having("map"):
             noted.append(f"map on scene{'' if len(having('map')) == 1 else 's'} "
                          f"{_runs(having('map'))}")
+        for key, what in (("sounds", "sound effect"), ("effects", "picture effect")):
+            count = sum(len(scenes[at - 1]["direction"][key]) for at in having(key))
+            if count:
+                noted.append(f"{count} {what}{'' if count == 1 else 's'} "
+                             f"(scenes {_runs(having(key))})")
+        if having("camera"):
+            noted.append(f"camera move on scene{'' if len(having('camera')) == 1 else 's'} "
+                         f"{_runs(having('camera'))}")
         dated = [at for at in having("timeline")
                  if scenes[at - 1]["direction"]["timeline"].get("date")]
         if dated:
@@ -1121,7 +1298,14 @@ if __name__ == "__main__":  # pragma: no cover - python -m app.services.scene_pl
     import sys
 
     if len(sys.argv) != 2:
-        sys.exit("usage: python -m app.services.scene_plan <plan.json>")
+        sys.exit("usage: python -m app.services.scene_plan <plan.json>\n"
+                 "       python -m app.services.scene_plan --catalogue   "
+                 "(the sound effects, picture effects and camera moves a plan can name)")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if sys.argv[1] == "--catalogue":
+        print(catalogue())
+        sys.exit(0)
     with open(sys.argv[1], encoding="utf-8") as handle:
         try:
             print(report(parse(handle.read())))

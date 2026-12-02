@@ -602,6 +602,17 @@ def build_edit_list(
                 f"scene {position} timing was clamped to the material length, "
                 f"task_id: {task_id}, material: {os.path.basename(material)}"
             )
+        # A picture with a camera move must not also drift on its own. The
+        # editor bakes it as a still when the move is put on, but a picture
+        # drawn afterwards (or one whose move came from the scene plan) is
+        # baked with the video's own motion again: make it still here.
+        if (isinstance(scene.get("camera"), dict) and scene["camera"].get("move")
+                and motion_of(material) not in ("", "static")):
+            try:
+                material = ensure_image_motion(task_id, material, "static")
+            except Exception as exc:  # it then moves twice, which is better than not rendering
+                logger.info(
+                    f"scene {position} keeps its own motion under its camera move: {exc}")
         entry = {
             "path": material,
             "start": timing["trim_start"],

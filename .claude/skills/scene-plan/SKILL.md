@@ -1,6 +1,6 @@
 ---
 name: scene-plan
-description: Write a scene plan for a MoneyPrinterTurbo video - the narration divided into scenes, one image prompt per scene, which scenes are drawn from a real photo (image-to-image) instead of from text, and the direction of the edit (title, title cards, pauses, impacts, music dropouts, ambience, locator maps) - and export it as a JSON file to paste into the editor's new-video form. Also plan a narrated video that plays real sound from a YouTube video at some moments (a confession, an emergency call), or a video made entirely over such a recording, where the pictures show what is being said. Also add or change the direction of a video that already exists, without re-recording it. Use when asked to plan, storyboard, direct or divide a video into scenes, to turn a topic or a finished script into a scene plan, or to add a title, cards, impacts, pauses, silence, ambience or a map to an existing video.
+description: Write a scene plan for a MoneyPrinterTurbo video - the narration divided into scenes, one image prompt per scene, which scenes are drawn from a real photo (image-to-image) instead of from text, and the direction of the edit (title, title cards, pauses, impacts, music dropouts, ambience, locator maps, sound effects, effects on the picture such as a flash or a shake, and camera moves) - and export it as a JSON file to paste into the editor's new-video form. Also plan a narrated video that plays real sound from a YouTube video at some moments (a confession, an emergency call), or a video made entirely over such a recording, where the pictures show what is being said. Also add or change the direction of a video that already exists, without re-recording it. Use when asked to plan, storyboard, direct or divide a video into scenes, to turn a topic or a finished script into a scene plan, or to add a title, cards, impacts, pauses, silence, ambience, a map, sound effects, picture effects or camera moves to an existing video.
 ---
 
 # Scene plan
@@ -222,9 +222,91 @@ same file:
 | `music` | a scene | `"off"`: no music under this scene. It fades out before the scene and returns after it; neighbouring `"off"` scenes make one stretch. |
 | `ambience` | a scene | `"wind"` (exteriors, cold, open places) or `"room"` (a low, close interior tone) under this scene. Neighbouring scenes with the same ambience make one stretch. |
 | `map` | a scene | This scene's picture is a **locator map** the app draws, not a generated image: dark land and sea, a red marker, the place name, and a small inset showing where on the continent it is. `lat`, `lon` and `label` (at most 40 characters) are required. Optional: `sublabel` (one short line), `zoom` (`city`, `area`, `region`, `country`, `continent` or `world`; default `region`), `width_km` (the exact width of the view, 40 to 18000, in place of `zoom`), `also` (up to six other places, each `lat`, `lon`, `label`, shown as small dots), `modern: false` (hide today's borders and country names). A map scene needs no `prompt`. |
+| `sound` | a scene | A **sound effect** from the catalogue below, by its name: `"sound": "boom"`. `"boom@end"` lands it after the scene's last word instead of before its first. In full: `{"name": "riser_short", "at": "start", "level": -4}` (`level` is decibels, -18 to +6). Several: `"sounds": ["riser_short", "boom@end"]`. A sound that *leads up* to its moment (a riser, a reverse swell) ends there: `"riser_short"` on a scene is heard during the two seconds before that scene is spoken. |
+| `effect` | a scene | An **effect on the picture** from the list below: `"effect": "flash"`. A *moment* (flash, shake) lands where the scene starts to be spoken, or with `"flash@end"` where it ends. A *stretch* (black and white, blur) is on for the whole scene; give the same one to neighbouring scenes to keep it on. In full: `{"name": "shake", "at": "end", "strength": 1.5, "seconds": 0.8}` (`strength` 0.5 to 1.5). Several: `"effects": ["flash", "bw"]`. |
+| `camera` | a scene | A **camera move** on this scene's picture or animated clip, from the list below: `{"move": "push_in", "x": 0.5, "y": 0.35, "amount": 0.3}`. `x` and `y` say where in the frame the move goes, from 0 to 1 counted from the top left corner (a face in a portrait frame is usually about `"y": 0.3`); `amount` is how far it zooms, 0.08 to 0.8. A `pan` also takes `x2`, `y2`, where it ends. Just the name works too: `"camera": "push_in"` goes to the middle. |
 | `timeline` | a scene | A date on a **timeline strip** along the bottom of the frame: an axis from the earliest date to the latest, a tick for every dated scene, and a marker that slides to this scene's date when it starts to be spoken. `date` (at most 14 characters, with the year in figures: `"1978"`, `"Nov 12, 1988"`, `"Late 1960s"`, `"Fall 1986"`) is shown large above the marker; `label` (at most 36 characters) says what happened and stays for eight seconds. Also written `"Nov 12, 1988 \| Second day of digging"`. The strip is not up all the time: it comes up just before the marker moves, stays for eight seconds after, and is away until the next date (dates closer together than that keep it up). `"timeline": "end"` on a scene takes it off when that scene has been spoken; with no `"end"` it leaves after the last dated scene. Dates after an `"end"` start a new strip with its own axis. |
 
+### What `sound`, `effect` and `camera` can name
+
+Before directing with these, print the lists as this machine has them (the
+recorded sounds are files the user has added, so they differ from one machine
+to another):
+
+```
+.venv/Scripts/python.exe -m app.services.scene_plan --catalogue
+```
+
+The sounds the app makes itself are always there:
+
+| Sound | What it is |
+| --- | --- |
+| `whoosh`, `whoosh_long` | Something passing: for a cut, a move to a new place or time. |
+| `riser_short`, `riser_long` | Two or four seconds that rise to the moment and stop dead on it. |
+| `reverse_swell` | A swell that grows into the moment. |
+| `sub_drop` | A low note falling away: the floor going out. |
+| `boom` | A large low hit with a long tail. Heavier than `impact`. |
+| `braam` | A low brass blast: the trailer sound. Once a video at most. |
+| `heartbeat` | Five seconds of heartbeat. |
+| `clock_tick` | Six seconds of a clock. |
+| `drone` | Twelve seconds of a low, uneasy tone. |
+| `ear_ring` | A high ringing in the ears: shock, aftermath. |
+| `monitor_beep`, `flatline` | A heart monitor, and the monitor going flat. |
+| `static` | A burst of radio static. |
+| `tape_rewind` | A tape winding back: going back in time. |
+
+Recorded sounds, when the catalogue lists them, are things like
+`camera_shutter`, `door_knock`, `door_slam`, `key_in_lock`, `typing_fast`,
+`typewriter`, `phone_buzz`, `footsteps_wood`, `paper_rustle`, `thunder` and
+`rain_heavy`. Only name one the catalogue printed.
+
+| Effect | Kind | What it is |
+| --- | --- | --- |
+| `flash` | moment | A white flash that fades: a camera, a reveal. |
+| `dip` | moment | The picture blinks to black and comes back. |
+| `shake` | moment | The frame shakes and settles: an impact. |
+| `punch` | moment | A quick jolt in and back: emphasis on one word. |
+| `glitch` | moment | Colours split and jump, as a broken signal does. |
+| `bw` | stretch | Black and white: a memory, an old record. |
+| `blur` | stretch | Out of focus: something not yet known. |
+| `vhs` | stretch | Colour fringes and noise, as on a worn tape. |
+| `grain` | stretch | Coarse film grain. |
+| `vignette` | stretch | Dark edges: closing in. |
+| `negative` | stretch | Light and dark swapped: an X-ray, a shock. Keep it short. |
+
+| Camera move | What it is |
+| --- | --- |
+| `push_in` | Moves slowly in on the point for the whole scene. The default choice. |
+| `punch_in` | Jumps in on the point as the scene starts, and holds. |
+| `pull_out` | Starts close on the point and opens to the whole picture: a reveal. |
+| `pan` | Travels from `x`, `y` to `x2`, `y2`: from one person to another, along a street. |
+| `drift` | Stays near the point, wandering a little, as a hand-held camera does. |
+| `hold_snap` | Still until the end of the scene, then snaps in on the point. |
+
 How to use them:
+
+- **Sounds.** A sound belongs to something the narration says or the picture
+  shows: a `camera_shutter` on the photograph, `typing_fast` when he types,
+  a `door_slam` when she leaves, a `riser_short` into the reveal, a `boom` on
+  the worst sentence of the story. One every twenty to thirty seconds is a lot;
+  a video with a sound on every scene is a cartoon. Do not put a `boom` and an
+  `impact` on the same scene, or a sound on a scene that has `"music": "off"`
+  for silence: the silence is the effect there.
+
+- **Effects.** Pair a moment with its sound: `flash` with `camera_shutter`,
+  `shake` with `boom` or `impact`, `glitch` with `static`. Use a stretch for a
+  change of time or of truth: `bw` over a flashback, `vhs` over what was
+  recorded on tape, `blur` over what nobody saw. A handful in a video. Never
+  the same moment effect on two scenes in a row.
+
+- **Camera.** Without one, every picture drifts the same slow way. Use
+  `push_in` on the face when the sentence is about that person, `punch_in` on
+  a detail the narration names (the ring, the signature), `pull_out` when the
+  sentence widens the view, `pan` across a place. Give `x` and `y` from what
+  the prompt puts where: you wrote the prompt, so you know the subject is in
+  the upper third or to the left. When unsure, use the middle. Leave most
+  scenes without one: a move on every scene is as flat as none. Not on a map
+  scene, which already moves.
 
 - **Timeline.** Use it where the story moves through dates faster than a
   viewer can hold them: a biography told in a minute, the months before a
@@ -367,6 +449,11 @@ The app refuses a plan that breaks any of these, so check them yourself first:
   least one of `photo_name` and `photo_search`;
 - `pause_after` is a number from 0.2 to 4; `impact` is `"start"` or `"end"`;
   `music` is `"off"` or absent; `ambience` is `"wind"` or `"room"`;
+- every `sound` is a name the catalogue printed, landing `"start"` or `"end"`,
+  with a `level` from -18 to 6 if it has one; every `effect` is one of the
+  eleven above, at `"start"`, `"end"` or `"whole"`, with a `strength` from 0.5
+  to 1.5; every `camera` has a `move` that is one of the six above, `x`, `y`
+  (and `x2`, `y2`) from 0 to 1 and an `amount` from 0.08 to 0.8;
 - every `map` has `lat` from -85 to 85, `lon` from -180 to 180 and a `label`
   of at most 40 characters; `zoom`, if given, is one of `city`, `area`,
   `region`, `country`, `continent`, `world`; `width_km`, if given, is from 40
@@ -385,8 +472,8 @@ the app will:
 It prints the number of scenes, the estimated length, which scenes are drawn
 from photos, any scene that holds one picture too long, which sentences are
 spoken whole across more than one picture, and a `direction:`
-line listing the title, cards, pauses, impacts, music-off scenes and ambience
-it read, and one `map on scene N:` line for each map saying where its
+line listing the title, cards, pauses, impacts, music-off scenes, ambience,
+sound effects, picture effects and camera moves it read, and one `map on scene N:` line for each map saying where its
 coordinates really are. Under that it remarks on direction that breaks the
 rules above:
 more cards or impacts than the length carries, two cards on screen at once, a
@@ -621,8 +708,10 @@ direction file over it.
 
    `scenes` is keyed by scene number, or by a run like `"5-7"`. A scene named
    by several keys gets all of them. The fields are `card`, `stat`, `impact`,
-   `music`, `ambience`, `pause_after`, `map` and `timeline`, with the same
-   meanings and the same rules as above. The title takes `"on": "black"` and
+   `music`, `ambience`, `pause_after`, `map`, `timeline`, `sound` (or
+   `sounds`), `effect` (or `effects`) and `camera`, with the same meanings and
+   the same rules as above. A `camera` is put on the scene that says that
+   line; leaving it out of the next file takes it off. The title takes `"on": "black"` and
    `"score": "cold open"` here too.
 
 3. Store it:
