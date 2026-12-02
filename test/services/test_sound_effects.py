@@ -143,9 +143,31 @@ class TestRecordedFiles:
         _recorded(storage, "hot.mp3", level=28000)
         gains = {s["label"]: s["gain_db"] for s in sound_effects.catalogue()
                  if s["source"] == "file"}
-        assert gains["Quiet"] > 15 and gains["Hot"] < -5
-        assert gains["Quiet"] - gains["Hot"] == pytest.approx(
-            20 * np.log10(28000 / 800), abs=1.5)
+        assert gains["Quiet"] > 0 and gains["Hot"] < -5
+        # A quiet one is not turned up past where its hiss comes up with it.
+        assert gains["Quiet"] <= sound_effects.FILE_BOOST_DB
+        assert gains["Hot"] == pytest.approx(
+            sound_effects.FILE_RMS_DB - 20 * np.log10(28000 / 32768 / np.sqrt(2)), abs=1.5)
+
+    def test_a_steady_sound_is_held_under_by_its_average_not_its_peak(self, storage):
+        """A rain is all average and a knock is all peak: levelled by the
+        peak alone, the rain would come out far louder than the knock."""
+        _recorded(storage, "steady.mp3", seconds=2.0, level=6000)
+        path = storage / "sfx" / "knock.mp3"
+        samples = np.zeros((48000, 1), dtype=np.int16)
+        samples[2000:2200, 0] = 6000
+        narration_pauses._encode(samples, 24000, 128, str(path))
+        gains = {s["label"]: s["gain_db"] for s in sound_effects.catalogue()
+                 if s["source"] == "file"}
+        assert gains["Steady"] < gains["Knock"] - 6
+
+    def test_a_group_is_listed_once(self, storage):
+        _recorded(storage, "tension/pulse.mp3")
+        groups = [s["group"] for s in sound_effects.catalogue()]
+        assert groups.count("Tension") == sum(1 for g in groups if g == "Tension")
+        # Every entry of a group sits together.
+        assert groups == sorted(groups, key=groups.index)
+        assert [s["name"] for s in sound_effects.catalogue() if s["group"] == "Tension"][-1]             == "file:tension/pulse.mp3"
 
     def test_what_is_not_sound_is_left_out_not_fatal(self, storage):
         _recorded(storage, "fine.mp3")

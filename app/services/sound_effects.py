@@ -50,6 +50,13 @@ RATE = sound_design.SAMPLE_RATE
 #: What a recorded file's loudest moment is brought to, so that a quiet
 #: recording and a hot one sit at the same level beside the narration.
 FILE_PEAK_DB = -9.0
+#: And what its average level is held under. A knock is all peak and a rain is
+#: all average: by its peak alone the rain would come out far louder than the
+#: knock. Whichever of the two asks for less is the one that is followed.
+FILE_RMS_DB = -28.0
+#: A quiet recording is not turned up by more than this: past it, what comes
+#: up is the hiss of the room it was recorded in.
+FILE_BOOST_DB = 6.0
 _EXTENSIONS = (".wav", ".mp3", ".ogg", ".flac", ".m4a")
 _lock = threading.Lock()
 
@@ -337,7 +344,7 @@ def _measured(path: str) -> dict:
     """How long a file is and how loud its loudest moment is. Decoded once
     and remembered until the file changes."""
     stat = os.stat(path)
-    key = f"{os.path.abspath(path)}|{stat.st_size}|{int(stat.st_mtime)}"
+    key = f"{os.path.abspath(path)}|{stat.st_size}|{int(stat.st_mtime)}|2"
     index = os.path.join(utils.storage_dir("cache", create=True), "sfx-files.json")
     with _lock:
         try:
@@ -348,10 +355,13 @@ def _measured(path: str) -> dict:
         if key in known:
             return known[key]
         samples = _decode(path)
-        top = float(np.max(np.abs(samples.astype(np.int32)))) if len(samples) else 0.0
+        loud = np.abs(samples.astype(np.float64))
+        top = float(loud.max()) if len(samples) else 0.0
+        mean = float(np.sqrt(np.mean(loud ** 2))) if len(samples) else 0.0
         found = {
             "seconds": round(len(samples) / 8000.0, 3),
             "peak_db": round(20.0 * np.log10(max(top, 1.0) / 32768.0), 2),
+            "rms_db": round(20.0 * np.log10(max(mean, 1.0) / 32768.0), 2),
         }
         known[key] = found
         partial = f"{index}.{os.getpid()}.{threading.get_ident()}.part"
@@ -359,6 +369,12 @@ def _measured(path: str) -> dict:
             json.dump(known, handle)
         os.replace(partial, index)
         return found
+
+
+def _first_upper(text) -> str:
+    """"door knock" is "Door knock"; "Ambulance siren (French)" stays as it is."""
+    text = str(text or "").strip()
+    return text[:1].upper() + text[1:]
 
 
 def _notes(directory: str) -> dict:
@@ -395,17 +411,18 @@ def _files() -> List[dict]:
                 lands = 0.0
             found.append({
                 "name": "file:" + (name if relative == "." else f"{relative}/{name}"),
-                "label": str(note.get("label") or stem.replace("_", " ").replace("-", " ")
-                             ).strip().capitalize(),
-                "group": str(note.get("group") or (
-                    "Recorded" if relative == "." else relative.split("/")[0]
-                )).strip().capitalize(),
+                "label": _first_upper(
+                    note.get("label") or stem.replace("_", " ").replace("-", " ")),
+                "group": _first_upper(note.get("group") or (
+                    "Recorded" if relative == "." else relative.split("/")[0])),
                 "seconds": measured["seconds"],
                 "lands": round(lands, 3),
                 "source": "file",
                 "credit": str(note.get("credit") or ""),
                 # What brings its loudest moment to the common level.
-                "gain_db": round(FILE_PEAK_DB - measured["peak_db"], 2),
+                "gain_db": round(min(FILE_PEAK_DB - measured["peak_db"],
+                                     FILE_RMS_DB - measured["rms_db"],
+                                     FILE_BOOST_DB), 2),
                 "path": path,
             })
     return found
@@ -425,7 +442,12 @@ def catalogue() -> List[dict]:
     ]
     for entry in _files():
         found.append({key: value for key, value in entry.items() if key != "path"})
-    return found
+    # A group is listed once: a recorded heartbeat goes with the made one.
+    order: List[str] = []
+    for entry in found:
+        if entry["group"] not in order:
+            order.append(entry["group"])
+    return sorted(found, key=lambda entry: order.index(entry["group"]))
 
 
 def known(name: str) -> dict:
