@@ -46,12 +46,12 @@ function cameraEaseOut(progress) {
   return 1 - (1 - p) ** 3;
 }
 
-/** Where the zoomed window sits so that it is centred on `point`, as far as
-    the edge of the picture lets it. */
+/** Where the zoomed window sits so that `point` stays where it is on the
+    screen: a zoom is about its point, it does not slide the point to the
+    middle (see camera_moves.py for why). */
 function cameraPlaced(point, scale) {
-  const room = 1 - 1 / scale;
-  if (room <= 1e-9) return 0.5;
-  return unit((point - 0.5 / scale) / room);
+  void scale;
+  return unit(point);
 }
 
 /** `[scale, focusX, focusY]` at `at` seconds into a scene `seconds` long. */

@@ -1459,6 +1459,9 @@ def combine_videos(
                 fps=fps,
                 codec=_get_configured_video_codec(),
                 camera=getattr(subclipped_item, "camera", None),
+                # How a move is drawn can change: an older clip is not reused.
+                camera_revision=camera_moves.REVISION
+                if getattr(subclipped_item, "camera", None) else None,
             )
             kept = _cached_clip(clip_cache_dir, cache_key)
             if kept is not None:

@@ -26,8 +26,16 @@ The numbers
 :func:`window` says, for a moment of the scene, how far the frame is zoomed
 (1 = the whole picture) and where the zoomed window sits (0 = against the
 left or top edge, 1 = against the right or bottom), which is what
-``video_effects.move_still_frame`` takes. The window is centred on the chosen
-point as far as the picture's edges allow.
+``video_effects.move_still_frame`` takes.
+
+A zoom is *about* the chosen point: that point stays where it is on the
+screen and everything else grows away from it. It is not slid to the middle
+of the frame. That was tried first ("centre the window on the point as far
+as the edges allow") and it shook: the window can only be centred once the
+zoom has left room for it, so a slide towards the point was mixed into every
+zoom, at a speed that had nothing to do with the zoom's own easing. A
+punch-in aimed a little below the middle jumped a hundred pixels in its
+first frame.
 """
 
 from __future__ import annotations
@@ -120,13 +128,17 @@ def checked(value: Any) -> Optional[dict]:
     return found
 
 
+#: Counted up when the same camera move starts to give a different picture,
+#: so that a clip rendered the old way is not taken for the new one.
+REVISION = 2
+
+
 def _placed(point: float, scale: float) -> float:
-    """Where the zoomed window sits so that it is centred on ``point``, as
-    far as the edge of the picture lets it."""
-    room = 1.0 - 1.0 / scale
-    if room <= 1e-9:
-        return 0.5
-    return _unit((point - 0.5 / scale) / room)
+    """Where the zoomed window sits so that ``point`` stays where it is on
+    the screen: the same share of the way across the room the zoom leaves
+    as the point is across the picture. It does not depend on the zoom,
+    which is what keeps a zoom about a point from sliding."""
+    return _unit(point)
 
 
 def window(camera: dict, at: float, seconds: float) -> Tuple[float, float, float]:
@@ -149,10 +161,7 @@ def window(camera: dict, at: float, seconds: float) -> Tuple[float, float, float
         snap = min(_SNAP_SECONDS, seconds)
         scale = 1.0 + amount * _ease_out((at - (seconds - snap)) / snap)
     elif move == "pan":
-        # It travels between where the window can actually sit at each end,
-        # not between the two points: a point near the edge pins the window
-        # there, and easing between the points would leave it standing still
-        # at the start and then jerking away.
+        # The window goes from one point to the other, eased, at one zoom.
         scale = max(_PAN_ZOOM, 1.0 + amount)
         along = _ease(progress)
         start = (_placed(x, scale), _placed(y, scale))

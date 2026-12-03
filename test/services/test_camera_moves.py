@@ -80,7 +80,7 @@ class TestEachMove:
         start = camera_moves.window(camera, 0.0, 4.0)
         end = camera_moves.window(camera, 4.0, 4.0)
         assert start[0] == end[0] == pytest.approx(1.5)
-        assert start[1] < 0.2 and end[1] > 0.8
+        assert (start[1], end[1]) == pytest.approx((0.2, 0.8))
         assert start[2] == end[2] == pytest.approx(0.5)
 
     def test_a_drift_stays_near_its_point_and_never_stops(self):
@@ -94,14 +94,34 @@ class TestEachMove:
         camera = _camera("push_in")
         assert camera_moves.window(camera, 9.0, 4.0) == camera_moves.window(camera, 4.0, 4.0)
 
-    def test_the_window_is_centred_on_the_point_as_far_as_the_edge_allows(self):
-        # Zoomed 2x, a window is half the picture wide: centred on 0.5 it
-        # sits in the middle; a point near the edge pins it to the edge.
-        assert camera_moves._placed(0.5, 2.0) == pytest.approx(0.5)
-        assert camera_moves._placed(0.05, 2.0) == 0.0
-        assert camera_moves._placed(0.95, 2.0) == 1.0
-        # Window left edge = focus * (1 - 1/scale): centred on 0.4 it is 0.15.
-        assert camera_moves._placed(0.4, 2.0) * 0.5 == pytest.approx(0.15)
+    def test_a_zoom_is_about_its_point_which_stays_where_it_is(self):
+        """The point keeps its place on the screen at every zoom. Slid to the
+        middle instead, a punch-in aimed below the middle jumped a hundred
+        pixels in its first frame: that was the shake."""
+        for move in ("push_in", "punch_in", "pull_out", "hold_snap"):
+            camera = _camera(move, x=0.3, y=0.55, amount=0.5)
+            for at in (0.0, 0.05, 0.2, 1.0, 3.9, 4.0):
+                scale, fx, fy = camera_moves.window(camera, at, 4.0)
+                # Where the point is drawn: (point - window edge) * zoom.
+                across = (0.3 - fx * (1 - 1 / scale)) * scale
+                down = (0.55 - fy * (1 - 1 / scale)) * scale
+                assert (across, down) == pytest.approx((0.3, 0.55)), (move, at)
+
+    def test_a_punch_in_does_not_lurch_in_its_first_frame(self):
+        """What the picture does in each frame follows the zoom and nothing
+        else: the window's edge moves in step with it."""
+        camera = _camera("punch_in", x=0.5, y=0.55, amount=0.35)
+        tops = []
+        for frame in range(12):
+            scale, _, fy = camera_moves.window(camera, frame / 30, 1.8)
+            tops.append((1 - 1 / scale) * fy)
+        steps = [b - a for a, b in zip(tops, tops[1:])]
+        # Largest in the first frame and smaller in every frame after it:
+        # an ease-out, with no jump on top of it.
+        assert all(a >= b - 1e-9 for a, b in zip(steps, steps[1:]))
+        # And the first step is the zoom's own share, not a slide to the
+        # point (which was 160 pixels of 1920 here, against 88).
+        assert steps[0] * 1920 < 100
 
 
 class TestItIsSmooth:
@@ -112,7 +132,7 @@ class TestItIsSmooth:
         camera = _camera("pan", x=0.1, y=0.5, x2=0.9, y2=0.5)
         places = [camera_moves.window(camera, at / 30, 4.0)[1] for at in range(121)]
         steps = [b - a for a, b in zip(places, places[1:])]
-        assert places[0] == 0.0 and places[-1] == 1.0
+        assert (places[0], places[-1]) == pytest.approx((0.1, 0.9))
         # Moving by the third frame, and never faster from one frame to the
         # next than an eased move is.
         assert steps[2] > 0
@@ -245,6 +265,14 @@ class TestTheRender:
             video_concat_mode=VideoConcatMode.sequential, threads=1,
             edit_list=[{"path": str(source), "start": 0.0, "end": 3.0}])
         assert _red_share(output, 2.8) == pytest.approx(0.5, abs=0.08)
+
+    def test_a_clip_rendered_the_old_way_is_not_taken_for_the_new(self):
+        same = dict(start=0.0, end=3.0, tail=False, speed=1.0, canvas=[64, 64],
+                    fit="cover", transition=None, fps=30, codec="libx264",
+                    camera=_camera("push_in"))
+        old = video._clip_cache_key(__file__, camera_revision=1, **same)
+        new = video._clip_cache_key(__file__, camera_revision=camera_moves.REVISION, **same)
+        assert old != new
 
     def test_a_changed_move_is_not_answered_from_the_last_render(self):
         same = dict(start=0.0, end=3.0, tail=False, speed=1.0, canvas=[64, 64],
