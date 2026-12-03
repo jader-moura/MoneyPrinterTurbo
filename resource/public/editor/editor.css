@@ -1703,6 +1703,22 @@ body {
 .sfx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sfx-long { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .sfx-list .hint { margin: 8px 4px 4px; }
+/* Several narration lines chosen at once. */
+.voice-bar.line.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: #405f92;
+}
+.line-list {
+  max-height: 170px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.line-list-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Effects on a moment of the picture: a fourth row on the Direction track,
    and the sheets the preview lays over the picture for them. */
 .dir-mark.row-d { top: 50px; }

@@ -375,11 +375,15 @@ def _move_pictures(task_id: str, at: float, by: float) -> Optional[int]:
 # ---------------------------------------------------------------------------
 # Recording one line again
 # ---------------------------------------------------------------------------
-def _record(params) -> Callable[[str, str], bool]:
+def _record(params, voice_name: str = "") -> Callable[[str, str], bool]:
+    """The voice that says a line. ``voice_name`` is another narrator than the
+    video's own, for this line only."""
+    name = str(voice_name or "").strip() or params.voice_name
+
     def record(text: str, target: str) -> bool:
         made = voice.tts(
             text=text,
-            voice_name=voice.parse_voice_name(params.voice_name),
+            voice_name=voice.parse_voice_name(name),
             voice_rate=params.voice_rate,
             voice_file=target,
         )
@@ -427,22 +431,49 @@ def line(task_id: str, index) -> dict:
     }
 
 
-def check(task_id: str, index) -> dict:
+def check(task_id: str, index, voice_name: str = "") -> dict:
     """Whether line ``index`` can be recorded again, asked before it is put in
     the queue so a refusal is said on the click and not minutes later.
+    ``voice_name`` is the narrator to say it, when not the video's own.
     Returns ``{"index", "caption", "text"}``."""
     from app.services import scene_video
 
     scene_editor._require_idle(task_id)
     scene_video.refuse_while_running()
     payload, _, _, cues, position = _checked(task_id, index, voiced=True)
-    if not str(getattr(scene_editor.load_params(task_id), "voice_name", "") or "").strip():
+    if not str(voice_name or getattr(
+            scene_editor.load_params(task_id), "voice_name", "") or "").strip():
         raise RetakeError("this video has no voice set to record the line with")
     return {
         "index": position,
         "caption": str(cues[position][1] or ""),
         "text": as_written(
             str(payload.get("script") or ""), [cue[1] for cue in cues], position),
+    }
+
+
+def lines(task_id: str) -> List[int]:
+    """Every narration line that has words to say, by its number."""
+    _, _, _, cues, _ = _checked(task_id, 0, voiced=True)
+    spoken = _cue_words(cues)
+    return [at for at in range(len(cues)) if spoken[at] is not None]
+
+
+def narrator(task_id: str) -> dict:
+    """The voice this video is narrated with, and the services another could
+    be chosen from: what the editor needs to offer "another narrator"."""
+    from app.services import new_video
+
+    params = scene_editor.load_params(task_id)
+    name = str(getattr(params, "voice_name", "") or "").strip()
+    silent = not name or voice.is_no_voice(name)
+    return {
+        "voice": "" if silent else name,
+        "server": "" if silent else new_video.server_of(name),
+        "servers": [{"id": server, "label": label}
+                    for server, label in new_video.TTS_SERVERS],
+        "language": str(getattr(params, "video_language", "") or ""),
+        "rate": float(getattr(params, "voice_rate", 1.0) or 1.0),
     }
 
 
@@ -465,11 +496,12 @@ def where(task_id: str, index, caption: str) -> int:
 
 
 def retake(task_id: str, index, record: Optional[Callable[[str, str], bool]] = None,
-           *, wait: bool = False) -> dict:
+           *, wait: bool = False, voice_name: str = "") -> dict:
     """Record narration line ``index`` again and put it where the old one was.
 
     ``record(text, path)`` writes the spoken line to ``path``; left out, it is
-    the video's own voice. ``wait`` waits for a line being removed instead of
+    the video's own voice, or ``voice_name`` when another narrator is to say
+    this line. ``wait`` waits for a line being removed instead of
     refusing. Returns what changed:
     ``{"index", "text", "was", "now", "added", "duration"}`` (seconds).
     """
@@ -483,7 +515,7 @@ def retake(task_id: str, index, record: Optional[Callable[[str, str], bool]] = N
         raise scene_editor.SceneBusyError(
             "another narration line is being recorded; wait for it to finish")
     try:
-        return _retake(task_id, index, record)
+        return _retake(task_id, index, record, voice_name)
     finally:
         _ONE_AT_A_TIME.release()
 
@@ -582,7 +614,7 @@ def _placed(task_id: str, index, *, voiced: bool = True) -> SimpleNamespace:
         cut_from=cut_from, cut_to=cut_to)
 
 
-def _retake(task_id: str, index, record) -> dict:
+def _retake(task_id: str, index, record, voice_name: str = "") -> dict:
     at = _placed(task_id, index)
     payload, audio, subtitle, cues = at.payload, at.audio, at.subtitle, at.cues
     position, line, text, task_dir, heard = at.position, at.line, at.text, at.task_dir, at.heard
@@ -591,9 +623,9 @@ def _retake(task_id: str, index, record) -> dict:
 
     if record is None:
         params = scene_editor.load_params(task_id)
-        if not str(getattr(params, "voice_name", "") or "").strip():
+        if not str(voice_name or getattr(params, "voice_name", "") or "").strip():
             raise RetakeError("this video has no voice set to record the line with")
-        record = _record(params)
+        record = _record(params, voice_name) if voice_name else _record(params)
 
     take_path = os.path.join(task_dir, f"narration-take.{os.getpid()}.mp3")
     try:

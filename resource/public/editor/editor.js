@@ -369,6 +369,7 @@ async function load(taskId) {
     state.card = null;
     state.dirItem = null;
     state.picked = new Set();
+    state.pickedLines = new Set();
     state.playhead = 0;
     state.loadedClip = -1;
     ui.narration.src = data.audio_url || "";
@@ -3234,7 +3235,9 @@ document.addEventListener("keydown", (event) => {
   else if (key === "ArrowUp") stepScene(-1);
   else if (key === "ArrowDown") stepScene(1);
   else if (key === "Escape") {
-    if (state.picked && state.picked.size > 1) clearPicked(); else handled = false;
+    if (state.picked && state.picked.size > 1) clearPicked();
+    else if (state.pickedLines && state.pickedLines.size > 1) clearPickedLines();
+    else handled = false;
   } else if (key === "Home") scrubTo(0);
   else if (key === "End") scrubTo(projectTotal());
   else handled = false;
@@ -4603,6 +4606,8 @@ function drawVoice() {
     // 点一句就把播放头移到那句开头，方便直接听这一句配的是哪张图。
     bar.addEventListener("pointerdown", (event) => {
       event.stopPropagation();
+      // Ctrl or Shift held: this press chooses lines (editor-voice.js).
+      if (pickLine(event, index)) return;
       state.playhead = segment.start;
       state.loadedClip = -1;
       syncPreview(true);
@@ -4627,6 +4632,7 @@ function drawVoice() {
     ui.audioTrack.appendChild(bar);
   });
   drawPauseMarks();
+  markPickedLines();
   drawWaves();
 }
 
@@ -4650,6 +4656,7 @@ function markLine() {
   for (const bar of ui.audioTrack.querySelectorAll(".voice-bar.line")) {
     bar.classList.toggle("selected", Number(bar.dataset.line) === state.line);
   }
+  markPickedLines();
 }
 
 /* The bars are drawn at the caption times, which are estimates and can be a
@@ -4748,6 +4755,8 @@ function deleteLine(line) {
 }
 
 function drawLinePanel(line) {
+  // Several lines chosen: what can be done to all of them (editor-voice.js).
+  if (drawLinesPanel()) return;
   ui.inspTitle.textContent = `Narration line ${line.index + 1}`;
 
   const said = inspectorGroup("What is said");
@@ -4803,6 +4812,9 @@ function drawLinePanel(line) {
     again.appendChild(wait);
   }
   ui.inspBody.appendChild(again);
+  // The same line said by another narrator, and choosing more lines.
+  drawNarratorGroup([line.index], line.text);
+  drawLineChoosing(1);
 
   drawLinePause(line);
 

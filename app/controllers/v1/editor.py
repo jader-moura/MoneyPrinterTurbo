@@ -53,6 +53,7 @@ from app.models.schema import (
     LinePauseRequest,
     SceneMapRequest,
     SceneCameraRequest,
+    NarrationRetakeRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
     PublishSceneThumbnailRequest,
@@ -2584,6 +2585,41 @@ def rerecord_audio(request: Request, task_id: str = Path(..., description="Task 
             lambda: scene_regen_queue.refuse_while_busy("recording the narration"))
     params = _handle(task_id, request_id, lambda: scene_editor.prepare_audio_rerun(task_id))
     return _submit(task_id, request_id, params, stop_at="subtitle", start_from="audio")
+
+
+#: Declared before ``/narration/{index}``: "voice" is not a line number.
+@router.get(
+    "/tasks/{task_id}/narration/voice",
+    summary="The voice this video is narrated with, and the services to choose another from",
+)
+def read_narrator(request: Request, task_id: str = Path(..., description="Task ID")):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(task_id, request_id, lambda: narration_retake.narrator(task_id))
+    return utils.get_response(200, data)
+
+
+@router.post(
+    "/tasks/{task_id}/narration/retake",
+    summary="Queue several narration lines, or all of them, to be recorded again",
+)
+def retake_narration_lines(
+    request: Request,
+    body: NarrationRetakeRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    """The lines named, or every line when none is. With ``voice``, another
+    narrator says them; the video's own voice is not changed. Each line waits
+    its turn in the same queue as the pictures, one at a time, and everything
+    timed to the voice moves with each new take. Answers at once with which
+    lines were queued and which were already waiting."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(
+        task_id, request_id,
+        lambda: scene_regen_queue.enqueue_retakes(task_id, body.lines, body.voice or ""),
+    )
+    return utils.get_response(200, data)
 
 
 @router.get(

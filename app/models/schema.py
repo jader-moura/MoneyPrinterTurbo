@@ -1160,6 +1160,14 @@ class TitleCardRequest(BaseModel):
     subtitle: Optional[str] = None
 
 
+class NarrationRetakeRequest(BaseModel):
+    """Narration lines to record again. ``lines`` left out is every line.
+    ``voice`` is another narrator to say them; left out, the video's own."""
+
+    lines: Optional[List[int]] = None
+    voice: Optional[str] = Field(default=None, max_length=300)
+
+
 class SceneCameraRequest(BaseModel):
     """A camera move on a scene. ``move`` empty takes it away. Points are
     fractions of the frame from its top left corner; ``amount`` is how far it

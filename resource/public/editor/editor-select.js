@@ -100,6 +100,8 @@ function selectionChanged() {
 }
 
 function selectAllScenes() {
+  // With a narration line in the panel, "all" is all the lines.
+  if (state.line >= 0 && selectAllLines()) return;
   if (!state.scenes.length) return;
   state.picked = new Set(state.scenes.map((scene) => scene.id));
   if (state.selected < 0) state.selected = 0;
@@ -307,6 +309,7 @@ function timelineContextMenu(event) {
     };
     openContextMenu(event, `Narration line ${index + 1}`, [
       ["Play this line", () => playLine(found)],
+      ["Select all lines", () => { open(); selectAllLines(); }],
       ["Pause after it…", open],
       ["Record it again…", open],
       ["Add a title card here", () => openCard(null, segment.start)],

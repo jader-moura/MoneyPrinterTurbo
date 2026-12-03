@@ -101,6 +101,7 @@ class _Job:
         "line",
         "caption",
         "added",
+        "voice",
     )
 
     def __init__(
@@ -164,6 +165,8 @@ class _Job:
         self.line: Optional[int] = None
         self.caption = ""
         self.added: Optional[float] = None
+        # Another narrator than the video's own, for this line; "" is its own.
+        self.voice = ""
         if photo is not None:
             self.from_photo = True
             self.reference = photo.payload()
@@ -177,6 +180,7 @@ class _Job:
         else:
             elapsed = 0.0
         return {
+            "voice": self.voice,
             "id": self.id,
             "task_id": self.task_id,
             "index": self.index,
@@ -366,8 +370,9 @@ def enqueue_prompt(
     return job.payload(position)
 
 
-def enqueue_retake(task_id: str, index: Any) -> dict:
+def enqueue_retake(task_id: str, index: Any, voice: str = "") -> dict:
     """Queue one narration line to be recorded again. Returns at once.
+    ``voice`` is another narrator to say it; left out, the video's own.
 
     Behind the pictures already waiting, and ahead of the ones queued after
     it: one worker does them all, so a line is never recorded while a picture
@@ -375,7 +380,10 @@ def enqueue_retake(task_id: str, index: Any) -> dict:
     """
     from app.services import narration_retake
 
-    found = narration_retake.check(task_id, index)
+    voice = str(voice or "").strip()
+    if len(voice) > 300:
+        raise SceneError("that is not the name of a voice")
+    found = narration_retake.check(task_id, index, voice)
     job = _Job(
         task_id=task_id,
         index=found["index"],
@@ -386,6 +394,7 @@ def enqueue_retake(task_id: str, index: Any) -> dict:
     )
     job.line = found["index"]
     job.caption = found["caption"]
+    job.voice = voice
     with _LOCK:
         waiting = list(_QUEUE) + ([_RUNNING] if _RUNNING is not None else [])
         if any(one.kind == NARRATION and one.task_id == task_id
@@ -402,6 +411,44 @@ def enqueue_retake(task_id: str, index: Any) -> dict:
         f"recorded again (position {position})"
     )
     return job.payload(position)
+
+
+def enqueue_retakes(task_id: str, lines: Any = None, voice: str = "") -> dict:
+    """Queue several narration lines to be recorded again, in their order:
+    the ones named, or with none named every line of the narration. ``voice``
+    is another narrator to say them.
+
+    A line already waiting is passed over, not an error: asking for "all of
+    them" twice must not fail on the first. Returns
+    ``{"queued": [line numbers], "waiting": [line numbers already queued]}``.
+    """
+    from app.services import narration_retake
+
+    every = narration_retake.lines(task_id)
+    if lines in (None, []):
+        wanted = every
+    else:
+        try:
+            wanted = sorted({int(line) for line in lines})
+        except (TypeError, ValueError) as exc:
+            raise SceneError("the lines are whole numbers, counted from 0") from exc
+        missing = [line for line in wanted if line not in every]
+        if missing:
+            raise SceneError(
+                f"there is no narration line {missing[0] + 1} to record; this "
+                f"video has {len(every)}")
+    if not wanted:
+        raise SceneError("this narration has no lines to record")
+    queued, waiting = [], []
+    for line in wanted:
+        try:
+            enqueue_retake(task_id, line, voice)
+            queued.append(line)
+        except SceneError as exc:
+            if "already waiting" not in str(exc):
+                raise
+            waiting.append(line)
+    return {"queued": queued, "waiting": waiting}
 
 
 def enqueue_pending(task_id: str) -> dict:
@@ -672,7 +719,8 @@ def _run_narration(job: _Job) -> None:
 
     try:
         job.line = job.index = narration_retake.where(job.task_id, job.line, job.caption)
-        made = narration_retake.retake(job.task_id, job.line, wait=True)
+        made = narration_retake.retake(
+            job.task_id, job.line, wait=True, voice_name=job.voice)
         job.added = float(made.get("added") or 0.0)
     except SceneError as exc:
         job.state = FAILED
