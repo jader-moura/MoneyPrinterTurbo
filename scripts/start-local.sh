@@ -5,6 +5,8 @@
 #   scripts/start-local.sh            check, start what is missing, open the editor
 #   scripts/start-local.sh --check    check only, report, exit non-zero if anything is down
 #   scripts/start-local.sh --webui    also start the old WebUI on :8501
+#   scripts/start-local.sh --restart-api   stop the API server that is up and start it
+#                                     again, to run the code as it is now
 #
 # Everything is done in the editor now — starting a video, the settings, the
 # timeline — so the old WebUI is no longer started by default. It is still
@@ -71,11 +73,16 @@ export GEN_IDLE_SECONDS="${GEN_IDLE_SECONDS:-0}"
 
 CHECK_ONLY=0
 START_WEBUI=0
+# --restart-api: stop the API server that is already up and start it again, so
+# it runs the code as it is now. Without it a server that answers is left
+# alone, which also means it keeps running whatever code it was started with.
+RESTART_API=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK_ONLY=1; START_WEBUI=0 ;;
     --webui) START_WEBUI=1 ;;
     --no-webui) START_WEBUI=0 ;;
+    --restart-api) RESTART_API=1 ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^#\{1,2\} \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac
@@ -583,6 +590,27 @@ PY
 API_PORT=${API_PORT:-8080}
 
 reap_stale "$API_PORT" "http://127.0.0.1:$API_PORT/docs" "API server"
+if [ "$RESTART_API" = 1 ] && [ "$CHECK_ONLY" = 0 ]; then
+  api_pid=$(pid_on_port "$API_PORT")
+  if [ -n "$api_pid" ]; then
+    # Only a python running main.py: the app is started as "python main.py",
+    # so its command line does not always name this folder.
+    case "$(command_of "$api_pid")" in
+      *python*main.py*)
+        warn "stopping the API server on :$API_PORT to start it again (pid $api_pid)"
+        stop_os_pid "$api_pid"
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          [ -z "$(pid_on_port "$API_PORT")" ] && break
+          sleep 1
+        done
+        ;;
+      *)
+        warn "what owns :$API_PORT is not this app's main.py; leaving it (pid $api_pid)"
+        detail "  $(command_of "$api_pid" | cut -c1-70)"
+        ;;
+    esac
+  fi
+fi
 if port_owned "$API_PORT"; then
   ok "API server already on :$API_PORT"
 elif [ -z "$PYTHON_BIN" ]; then
