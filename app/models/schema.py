@@ -1168,6 +1168,14 @@ class NarrationRetakeRequest(BaseModel):
     voice: Optional[str] = Field(default=None, max_length=300)
 
 
+class NarrationCutRequest(BaseModel):
+    """A stretch of the recorded narration to take out: from ``start`` to
+    ``end``, in seconds of the narration."""
+
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+
+
 class SceneCameraRequest(BaseModel):
     """A camera move on a scene. ``move`` empty takes it away. Points are
     fractions of the frame from its top left corner; ``amount`` is how far it

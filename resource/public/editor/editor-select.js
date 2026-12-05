@@ -307,13 +307,26 @@ function timelineContextMenu(event) {
       drawInspector();
       markLine();
     };
+    const part = pickedVoicePart();
     openContextMenu(event, `Narration line ${index + 1}`, [
+      ["Cut the voice at the playhead", cutVoiceAtPlayhead],
+      ["Delete the chosen part of the voice", deleteVoicePart, !part],
+      null,
       ["Play this line", () => playLine(found)],
       ["Select all lines", () => { open(); selectAllLines(); }],
       ["Pause after it…", open],
       ["Record it again…", open],
       ["Add a title card here", () => openCard(null, segment.start)],
       ["Edit the caption…", () => openCaption(index)],
+    ]);
+  } else if (event.target.closest("#audio-track")) {
+    // The Voice track outside a line: the silence between two.
+    event.preventDefault();
+    const part = pickedVoicePart();
+    openContextMenu(event, "Voice", [
+      ["Cut the voice at the playhead", cutVoiceAtPlayhead],
+      ["Delete the chosen part", deleteVoicePart, !part],
+      ["Remove all cuts", removeVoiceCuts, !voiceCuts().length],
     ]);
   } else if (event.target.closest("#direction-lane")) {
     event.preventDefault();

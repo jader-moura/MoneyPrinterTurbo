@@ -324,11 +324,32 @@ def mark(task_id: str, payload: dict, scenes: list, label: str) -> None:
     through ``save_scenes``, so the edit says so itself."""
     if getattr(_local, "paused", False):
         return
+    push(task_id, snapshot(payload, scenes, label, task_id))
+
+
+def push(task_id: str, taken: dict) -> None:
+    """Put a step taken earlier (:func:`snapshot`) on the undo stack: for an
+    edit that can still fail after the video was looked at. A step may carry
+    ``narration``, the name the recording as it was is kept under
+    (``narration_cut.keep``); undoing it puts that recording back."""
     data = _read(task_id)
-    data["undo"].append(snapshot(payload, scenes, label, task_id))
+    data["undo"].append(taken)
     data["undo"] = data["undo"][-LIMIT:]
     data["redo"] = []
     _write(task_id, data)
+
+
+def peek(task_id: str, direction: str) -> Optional[dict]:
+    """The step :func:`step` would take, left where it is."""
+    steps = _read(task_id)["undo" if direction == "undo" else "redo"]
+    return steps[-1] if steps else None
+
+
+def narrations(task_id: str) -> set:
+    """The kept recordings the steps of the history point at."""
+    data = _read(task_id)
+    return {str(one["narration"]) for one in data["undo"] + data["redo"]
+            if one.get("narration")}
 
 
 def state(task_id: str) -> dict:
@@ -342,17 +363,25 @@ def state(task_id: str) -> dict:
     }
 
 
-def step(task_id: str, direction: str, payload: dict, scenes: list) -> Optional[dict]:
+def step(task_id: str, direction: str, payload: dict, scenes: list,
+         keep_narration=None) -> Optional[dict]:
     """往回（或往前）走一步：取出要恢复的那份，把现在的放到另一边。
 
     没有可走的就返回 ``None``，什么都不动。
+
+    A step that puts a recording back (``narration``) changes the sound, so
+    the way back needs the recording as it is now: ``keep_narration()`` keeps
+    it and returns its name.
     """
     source, target = ("undo", "redo") if direction == "undo" else ("redo", "undo")
     data = _read(task_id)
     if not data[source]:
         return None
     wanted = data[source].pop()
-    data[target].append(snapshot(payload, scenes, wanted.get("label", ""), task_id))
+    back = snapshot(payload, scenes, wanted.get("label", ""), task_id)
+    if wanted.get("narration") and keep_narration is not None:
+        back["narration"] = keep_narration()
+    data[target].append(back)
     data[target] = data[target][-LIMIT:]
     _write(task_id, data)
     return wanted

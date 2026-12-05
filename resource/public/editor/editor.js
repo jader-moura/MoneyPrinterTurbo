@@ -3095,6 +3095,8 @@ function drawEditBar() {
   ui.addDirection.disabled = !ready;
   const addMediaButton = document.getElementById("add-media");
   if (addMediaButton) addMediaButton.disabled = !ready;
+  const cutVoiceButton = document.getElementById("cut-voice");
+  if (cutVoiceButton) cutVoiceButton.disabled = !ready || !narrationLength();
 }
 
 async function syncHistory() {
@@ -3118,6 +3120,8 @@ function scheduleHistorySync() {
 
 function splitAtPlayhead() {
   if (!canEdit()) return;
+  // With the voice selected, it is the voice that is cut (editor-cut.js).
+  if (voiceIsSelected()) { cutVoiceAtPlayhead(); return; }
   const hit = sceneUnderPlayhead();
   if (!hit) {
     say("Move the playhead onto a scene to split it.", "warn");
@@ -3166,6 +3170,16 @@ async function stepHistory(direction) {
     const data = await call("POST",
       `/tasks/${encodeURIComponent(state.taskId)}/history/${direction}`);
     edits.history = (data && data.history) || edits.history;
+    if (data && data.narration) {
+      // The step put another recording back: same address, other sound.
+      if (state.playing) stop();
+      forgetVoiceCuts();
+      const address = (state.data && state.data.audio_url) || "";
+      if (address) {
+        ui.narration.src = address + (address.includes("?") ? "&" : "?") + "take=" + Date.now();
+      }
+      state.line = -1;
+    }
     await refresh();
     const what = (data && data.label) || "the last change";
     say(direction === "undo" ? `Undone: ${what}` : `Redone: ${what}`, "ok");
@@ -3204,6 +3218,7 @@ initSnapping();
 initSelecting();
 initCamera();
 initMedia();
+initVoiceCuts();
 initFx();
 initWaves();
 
@@ -3238,7 +3253,9 @@ document.addEventListener("keydown", (event) => {
   } else if (key === "s") splitAtPlayhead();
   else if (key === "Delete" || key === "Backspace") {
     // A piece of the direction that is open in the panel goes first.
-    if (!deleteSelectedDirection() && !deleteSelectedMedia()) deleteSelected();
+    // So does a part of the voice chosen between two cuts (editor-cut.js).
+    if (deleteVoicePart()) { /* the part is being taken out */ }
+    else if (!deleteSelectedDirection() && !deleteSelectedMedia()) deleteSelected();
   }
   // 一下 0.1 秒，按住 Shift 一下 1 秒。
   else if (key === "ArrowLeft") scrubTo(state.playhead - (event.shiftKey ? 1 : 0.1));
@@ -3248,6 +3265,7 @@ document.addEventListener("keydown", (event) => {
   else if (key === "Escape") {
     if (state.picked && state.picked.size > 1) clearPicked();
     else if (state.pickedLines && state.pickedLines.size > 1) clearPickedLines();
+    else if (pickedVoicePart()) clearVoicePart();
     else handled = false;
   } else if (key === "Home") scrubTo(0);
   else if (key === "End") scrubTo(projectTotal());
@@ -4598,6 +4616,7 @@ function drawVoice() {
     bar.title = "No subtitle file for this task, so the narration cannot be "
       + "split into lines here.";
     ui.audioTrack.appendChild(bar);
+    drawVoiceCuts();
     return;
   }
 
@@ -4617,10 +4636,9 @@ function drawVoice() {
       event.stopPropagation();
       // Ctrl or Shift held: this press chooses lines (editor-voice.js).
       if (pickLine(event, index)) return;
-      state.playhead = segment.start;
-      state.loadedClip = -1;
-      syncPreview(true);
-      movePlayhead();
+      // Selecting a line leaves the playhead where it is: it is put where a
+      // cut goes first, and the click that selects the voice must not move it.
+      const pressed = timeAtX(event.clientX - ui.audioTrack.getBoundingClientRect().left);
       // The line is also what the right-hand panel is about now: that is
       // where it can be heard on its own and recorded again.
       savePromptEdit();
@@ -4628,6 +4646,9 @@ function drawVoice() {
       state.card = null;
       state.dirItem = null;
       state.adding = false;
+      // With cuts on the voice, the press also chooses the part it is in
+      // (editor-cut.js).
+      pickVoicePart(pressed);
       drawInspector();
       markLine();
     });
@@ -4641,6 +4662,7 @@ function drawVoice() {
     ui.audioTrack.appendChild(bar);
   });
   drawPauseMarks();
+  drawVoiceCuts();
   markPickedLines();
   drawWaves();
 }
@@ -4747,7 +4769,7 @@ function deleteLine(line) {
   if (!window.confirm(
     `Delete narration line ${line.index + 1}?\n\n"${line.text}"\n\n`
     + "Its sound and its caption are taken out, and everything after it comes "
-    + "earlier. This cannot be undone.")) return undefined;
+    + "earlier. Ctrl+Z brings it back.")) return undefined;
   return run(`Deleting line ${line.index + 1}`, async () => {
     if (state.playing) stop();
     const made = await call(
@@ -4764,6 +4786,8 @@ function deleteLine(line) {
 }
 
 function drawLinePanel(line) {
+  // The part of the voice chosen between two cuts comes first (editor-cut.js).
+  drawVoicePartGroup(true);
   // Several lines chosen: what can be done to all of them (editor-voice.js).
   if (drawLinesPanel()) return;
   ui.inspTitle.textContent = `Narration line ${line.index + 1}`;
@@ -4832,7 +4856,7 @@ function drawLinePanel(line) {
   outNote.className = "hint";
   outNote.textContent = "Takes this line out of the narration: its sound, its "
     + "caption and its place in the script. The picture on screen gets "
-    + "shorter and everything after it comes earlier. It cannot be undone.";
+    + "shorter and everything after it comes earlier. Ctrl+Z brings it back.";
   const remove = button("Delete this line", "small", () => deleteLine(line));
   remove.disabled = !!refusal || !!state.busy
     || ((state.data && state.data.narration_segments) || []).length < 2;
@@ -5512,6 +5536,9 @@ function drawInspector() {
   if (state.dirItem) { drawDirectionItemPanel(state.dirItem); return; }
   const line = selectedLine();
   if (line) { drawLinePanel(line); return; }
+  // A part of the voice chosen between two cuts, outside any line
+  // (editor-cut.js). Inside a line it is at the top of the line's panel.
+  if (drawVoicePartGroup(false)) return;
 
   const scene = state.scenes[state.selected];
   // A media clip chosen on the timeline (editor-media.js).

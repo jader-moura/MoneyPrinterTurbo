@@ -1867,6 +1867,33 @@ canvas.wave {
   background: rgba(217, 178, 90, .12);
 }
 .pause-mark:hover { background: rgba(217, 178, 90, .3); }
+/* A cut in the voice (editor-cut.js): a gap through whatever is under it,
+   so a line cut in two reads as two pieces. */
+.voice-cut {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  margin-left: -2px;
+  background: var(--bg);
+  border-left: 1px solid #fff;
+  border-right: 1px solid #fff;
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 3;
+}
+/* The part of the voice chosen between two cuts: what Delete takes out. */
+.voice-part {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .16);
+  pointer-events: none;
+  z-index: 2;
+}
 .pause-mark.recorded { border-color: var(--line); color: var(--muted); background: none; }
 /* The direction by hand: every piece is a clip that is picked up. */
 .dir-item { cursor: grab; touch-action: none; user-select: none; }

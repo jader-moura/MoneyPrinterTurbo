@@ -779,7 +779,11 @@
   <button id="redo" class="btn small" disabled title="Redo (Ctrl+Y)">↷ Redo</button>
   <span class="sep"></span>
   <button id="split" class="btn small" disabled
-    title="Split the scene at the playhead (S)">Split</button>
+    title="Split the scene at the playhead (S or Ctrl+B). While a narration line or a part of the voice is selected, it cuts the voice instead.">Split</button>
+  <!-- Cut the voice at the playhead (editor-cut.js). Two cuts make a part
+       of the voice that can be chosen and deleted. -->
+  <button id="cut-voice" class="btn small" disabled
+    title="Cut the voice at the playhead (Ctrl+B while a narration line is selected). Cut where a part starts and where it ends, click the part on the Voice track, and press Delete to delete it. It leaves an empty space; nothing after it moves. Ctrl+Z brings it back.">Cut voice</button>
   <button id="duplicate" class="btn small" disabled
     title="Duplicate the selected scene (Ctrl+D)">Duplicate</button>
   <button id="delete-scene" class="btn small" disabled
@@ -799,7 +803,7 @@
   <!-- What is dragged catches on the edges of what is on the timeline. -->
   <button id="snap" class="btn small toggle" aria-pressed="true">Snap</button>
   <span class="spacer"></span>
-  <span class="keys">Space play · ← → move · ↑ ↓ scene · S split ·
+  <span class="keys">Space play · ← → move · ↑ ↓ scene · S / Ctrl+B split ·
     Del delete · Ctrl+Z undo · Ctrl/Shift+click several · Ctrl+C/V copy ·
     right-click for more</span>
 </div>
@@ -850,6 +854,7 @@
 <script src="editor-media.js"></script>
 <script src="editor-fx.js"></script>
 <script src="editor-voice.js"></script>
+<script src="editor-cut.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

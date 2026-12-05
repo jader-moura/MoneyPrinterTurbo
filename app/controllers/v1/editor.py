@@ -55,6 +55,7 @@ from app.models.schema import (
     SceneCameraRequest,
     SceneMediaRequest,
     MediaPlaceRequest,
+    NarrationCutRequest,
     NarrationRetakeRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
@@ -90,6 +91,7 @@ from app.services import direction_items
 from app.services import edit_history
 from app.services import direction_preview
 from app.services import locator_map
+from app.services import narration_cut
 from app.services import narration_pauses
 from app.services import narration_retake
 from app.services import title_cards
@@ -428,7 +430,9 @@ def step_history(
     step = scene_editor.undo if direction == "undo" else scene_editor.redo
     data = _handle(task_id, request_id, lambda: step(task_id))
     return utils.get_response(
-        200, {"label": data["label"], "history": data["history"]}
+        200, {"label": data["label"], "history": data["history"],
+              # The step put another recording of the narration back.
+              "narration": bool(data.get("narration"))}
     )
 
 
@@ -2719,6 +2723,28 @@ def retake_narration_lines(
     data = _handle(
         task_id, request_id,
         lambda: scene_regen_queue.enqueue_retakes(task_id, body.lines, body.voice or ""),
+    )
+    return utils.get_response(200, data)
+
+
+@router.post(
+    "/tasks/{task_id}/narration/cut",
+    summary="Take a stretch of the recorded narration out, between two points",
+)
+def cut_narration(
+    request: Request,
+    body: NarrationCutRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    """What the editor does with two cuts on the Voice track and Delete.
+    Nothing is recorded. The captions and words inside the stretch go, the
+    pictures on screen during it get shorter, and everything after it comes
+    earlier. One step to undo: the recording as it was is kept with it."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(
+        task_id, request_id,
+        lambda: narration_cut.cut(task_id, body.start, body.end),
     )
     return utils.get_response(200, data)
 

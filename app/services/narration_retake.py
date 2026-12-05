@@ -753,7 +753,21 @@ def _remove(task_id: str, index) -> dict:
         _faded(samples[at.cut_to:], rate, start=at.cut_to < len(samples), end=False),
     ]), -32768, 32767).astype(np.int16)
     removed = (at.cut_to - at.cut_from) / rate
-    pauses._encode(made, rate, at.kbps, at.audio)
+    # One step to undo, with the recording as it was kept beside the video
+    # (narration_cut.py; imported here because that module imports this one).
+    from app.services import narration_cut
+
+    step = edit_history.snapshot(
+        at.payload, scene_manifest.load(task_id).get("scenes") or [],
+        "Delete narration line", task_id)
+    step["narration"] = narration_cut.keep(task_id)
+    try:
+        pauses._encode(made, rate, at.kbps, at.audio)
+    except Exception:
+        narration_cut.discard(task_id, step["narration"])
+        raise
+    edit_history.push(task_id, step)
+    narration_cut.prune(task_id)
 
     blocks = []
     for (begins, stops), text in at.cues[: at.position] + at.cues[at.position + 1:]:

@@ -1960,7 +1960,19 @@ def _step_history(task_id: str, direction: str) -> dict:
     with _editing(task_id):
         payload = scene_manifest.load_raw(task_id)
         current = scene_manifest.load(task_id)["scenes"]
-        wanted = edit_history.step(task_id, direction, payload, current)
+        # A step that cut the narration puts the recording back as it was
+        # (narration_cut.py). Imported here: that module imports this one.
+        from app.services import narration_cut
+
+        ahead = edit_history.peek(task_id, direction)
+        if ahead and ahead.get("narration") and not narration_cut.is_kept(
+                task_id, ahead["narration"]):
+            raise SceneError(
+                "the recording of that step is no longer kept, so it cannot "
+                f"be {'undone' if direction == 'undo' else 'redone'}")
+        wanted = edit_history.step(
+            task_id, direction, payload, current,
+            keep_narration=lambda: narration_cut.keep(task_id))
         if wanted is None:
             raise SceneError(f"there is nothing to {direction}")
 
@@ -1977,9 +1989,9 @@ def _step_history(task_id: str, direction: str) -> dict:
             raise SceneError(f"that step has no scenes in it, so it cannot be used")
 
         script = str(wanted.get("script") or "")
-        same_recording = wanted.get("audio") == edit_history.snapshot(
-            payload, current
-        )["audio"]
+        # With its recording put back, the step's words are the ones said.
+        same_recording = bool(wanted.get("narration")) or wanted.get(
+            "audio") == edit_history.snapshot(payload, current)["audio"]
         words_changed = script != str(payload.get("script") or "") or [
             scene.get("narration") for scene in restored
         ] != [scene.get("narration") for scene in current]
@@ -1997,10 +2009,15 @@ def _step_history(task_id: str, direction: str) -> dict:
         # The direction made by hand and the title cards are files beside
         # the scene list; a step remembers them too.
         edit_history.restore_files(task_id, wanted)
+        if wanted.get("narration"):
+            narration_cut.restore(task_id, wanted["narration"])
+            narration_cut.prune(task_id)
         return {
             "scenes": scene_manifest.load(task_id)["scenes"],
             "label": str(wanted.get("label") or ""),
             "history": edit_history.state(task_id),
+            # The page plays the sound it has until told it was changed.
+            "narration": bool(wanted.get("narration")),
         }
 
 
