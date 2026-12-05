@@ -706,6 +706,7 @@ def update_video_effects(
             image_motion=body.image_motion,
             apply_to_scenes=body.apply_to_scenes,
             finish_look=body.finish_look,
+            title_design=body.title_design,
         ),
     )
     return utils.get_response(200, data)

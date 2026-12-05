@@ -281,6 +281,10 @@ class VideoParams(BaseModel):
     # ``finishing.LOOKS`` sends the final render through the ffmpeg finishing
     # pass instead.
     finish_look: Optional[str] = Field(default="", max_length=40)
+    # Which design the title, the title cards and the stats are drawn in by
+    # the finishing pass: a key of ``ass_subtitles.DESIGNS``. Empty is the
+    # documentary one, which is what they looked like before there was a choice.
+    title_design: Optional[str] = Field(default="", max_length=40)
 
     subtitle_enabled: Optional[bool] = True
     subtitle_position: Optional[str] = config.ui.get(
@@ -1137,6 +1141,8 @@ class VideoEffectsRequest(BaseModel):
     image_motion: Optional[str] = None
     # 成片精修用哪种调色；空串是关掉（用原来的渲染器），不给就是不改。
     finish_look: Optional[str] = Field(default=None, max_length=40)
+    # The design of the title, the cards and the stats; not sent = unchanged.
+    title_design: Optional[str] = Field(default=None, max_length=40)
     apply_to_scenes: bool = False
 
 

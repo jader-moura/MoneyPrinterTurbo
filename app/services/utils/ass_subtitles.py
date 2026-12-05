@@ -78,6 +78,9 @@ class Style:
     # The serif a stat's figure and a title on black are set in; "" = the
     # card font.
     serif_font: str = ""
+    # Which design the title, the cards and the stats are drawn in: one of
+    # ``DESIGNS``. "" is the first of them, the documentary one.
+    design: str = ""
 
 
 @dataclass
@@ -449,6 +452,11 @@ def _header(sheet: _Sheet) -> str:
         f"&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,0,0,1,0,{2 * scale:g},"
         "7,0,0,0,1",
     ]
+    if design_of(style) == "kids":
+        # Everything a kids' title is drawn with is set in the event itself.
+        rows.append(
+            f"Style: Kids,{card_font},{100 * scale:g},&H00FFFFFF,&H00FFFFFF,"
+            "&H00FFFFFF,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1")
     return (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -719,6 +727,213 @@ def _title(sheet: _Sheet, title: Optional[Title]) -> None:
               2, "TitleSub")
 
 
+# ---------------------------------------------------------------------------
+# Designs. The title, the cards and the stats of a video are drawn in one of
+# these; the first is what they have always looked like. A new design is a
+# name here, its three drawing functions, a branch in ``build`` and its rules
+# in the editor's preview (``.direction.<name>`` in editor.css, and
+# ``drawDirection`` in editor.js).
+# ---------------------------------------------------------------------------
+DESIGNS = {
+    "documentary": "Documentary (narrow capitals, red rule)",
+    "kids": "Kids (round letters, bright colours)",
+}
+
+
+def design_of(style: Style) -> str:
+    name = str(getattr(style, "design", "") or "").strip()
+    return name if name in DESIGNS else "documentary"
+
+
+# The kids' design. Every number is a unit of a 1080-high frame, and the
+# editor's preview (``.direction.kids`` in editor.css, ``drawKids...`` in
+# editor.js) draws from the same ones: change them together.
+KIDS_COLOURS = ("#FFC93C", "#4D96FF", "#F0567A", "#6BCB77", "#FF8A3D", "#2EC4B6")
+KIDS_INK = "#4A2C17"        # the brown of outlines and of words on a plate
+KIDS_PAPER = "#FFF6E0"      # what a title "on black" is on instead
+KIDS_TITLE_COLOUR = "#FF8A3D"  # the title's letters: one colour, not one each
+KIDS_TITLE_SIZE = 230
+KIDS_TITLE_TWO_LINES = 16   # a longer title than this is set on two lines
+KIDS_TITLE_LETTER = 0.60    # a letter's width, as a share of the size (estimated)
+KIDS_TITLE_STAGGER = 0.06   # each letter comes up this long after the one before
+KIDS_TITLE_STAGGER_MOST = 0.9
+KIDS_CARD_TITLE_SIZE = 84
+KIDS_CARD_SUB_SIZE = 44
+KIDS_STAT_FIGURE_SIZE = 150
+KIDS_STAT_CAPTION_SIZE = 46
+
+
+def _bgr(colour: str) -> str:
+    return ass_colour(colour)[4:]
+
+
+def _round_box(width: float, height: float, radius: float) -> str:
+    w, h, r = width, height, min(radius, width / 2, height / 2)
+    return (
+        f"m {r:.0f} 0 l {w - r:.0f} 0 b {w:.0f} 0 {w:.0f} 0 {w:.0f} {r:.0f} "
+        f"l {w:.0f} {h - r:.0f} b {w:.0f} {h:.0f} {w:.0f} {h:.0f} {w - r:.0f} {h:.0f} "
+        f"l {r:.0f} {h:.0f} b 0 {h:.0f} 0 {h:.0f} 0 {h - r:.0f} "
+        f"l 0 {r:.0f} b 0 0 0 0 {r:.0f} 0"
+    )
+
+
+def _dot(radius: float) -> str:
+    r, k = radius, radius * 0.5523
+    return (
+        f"m {r:.1f} 0 b {r + k:.1f} 0 {2 * r:.1f} {r - k:.1f} {2 * r:.1f} {r:.1f} "
+        f"b {2 * r:.1f} {r + k:.1f} {r + k:.1f} {2 * r:.1f} {r:.1f} {2 * r:.1f} "
+        f"b {r - k:.1f} {2 * r:.1f} 0 {r + k:.1f} 0 {r:.1f} "
+        f"b 0 {r - k:.1f} {r - k:.1f} 0 {r:.1f} 0"
+    )
+
+
+def _kids_pop(start: int = 0) -> str:
+    """Small, a little too big, then its size: a bounce."""
+    return (f"\\fscx40\\fscy40\\t({start},{start + 220},\\fscx108\\fscy108)"
+            f"\\t({start + 220},{start + 360},\\fscx100\\fscy100)")
+
+
+def kids_title_lines(text: str) -> List[str]:
+    """A long title on two lines, broken at the space nearest its middle."""
+    text = _clean(text)
+    if len(text) <= KIDS_TITLE_TWO_LINES or " " not in text:
+        return [text]
+    middle = len(text) / 2
+    at = min((n for n, char in enumerate(text) if char == " "),
+             key=lambda n: abs(n - middle))
+    return [text[:at], text[at + 1:]]
+
+
+def _kids_cards(sheet: _Sheet, cards: Sequence[TitleCard]) -> None:
+    """A card as a sticker in the upper left: a yellow plate with round
+    corners and a white edge, a little tilted, that pops in with its words."""
+    scale = min(sheet.width, sheet.height) / 1080.0
+    ink, fade, tilt = _bgr(KIDS_INK), "\\fad(120,350)", "\\frz2"
+    for card in cards:
+        title = _clean(card.title)
+        if not title:
+            continue
+        subtitle = _clean(card.subtitle)
+        # The width of the words is estimated; they are centred on the plate,
+        # so what the estimate is off by is shared between the two sides.
+        wide = max(len(title) * KIDS_CARD_TITLE_SIZE * 0.58,
+                   len(subtitle) * KIDS_CARD_SUB_SIZE * 0.56) * scale + 110 * scale
+        wide = min(wide, sheet.width - 140 * scale)
+        high = (216 if subtitle else 150) * scale
+        cx, cy = 60 * scale + wide / 2, 56 * scale + high / 2
+        where = f"\\org({cx:.0f},{cy:.0f}){tilt}{fade}{_kids_pop()}"
+        plate = _round_box(wide, high, 40 * scale)
+        _line(sheet, card.start, card.end,
+              f"{{\\an5\\pos({cx + 8 * scale:.0f},{cy + 10 * scale:.0f}){where}"
+              f"\\1c&H{ink}&\\1a&H90&\\p1}}{plate}{{\\p0}}", 0, "Kids")
+        _line(sheet, card.start, card.end,
+              f"{{\\an5\\pos({cx:.0f},{cy:.0f}){where}\\1c&H{_bgr(KIDS_COLOURS[0])}&"
+              f"\\3c&HFFFFFF&\\bord{7 * scale:.1f}\\p1}}{plate}{{\\p0}}", 1, "Kids")
+        y = cy - (30 * scale if subtitle else 0)
+        _line(sheet, card.start, card.end,
+              f"{{\\an5\\pos({cx:.0f},{y:.0f}){where}"
+              f"\\fs{KIDS_CARD_TITLE_SIZE * scale:.0f}\\1c&H{ink}&}}{title}", 2, "Kids")
+        if subtitle:
+            _line(sheet, card.start, card.end,
+                  f"{{\\an5\\pos({cx:.0f},{cy + 48 * scale:.0f}){where}"
+                  f"\\fs{KIDS_CARD_SUB_SIZE * scale:.0f}\\1c&H{ink}&\\1a&H30&}}{subtitle}",
+                  2, "Kids")
+
+
+def _kids_stats(sheet: _Sheet, stats: Sequence[Stat], lifted: bool) -> None:
+    """A stat in the lower left, where the documentary one is: the figure big
+    and yellow with a brown edge, popping in, and what it counts in white
+    under it a moment later. Nothing is darkened: the edges do the reading."""
+    scale = min(sheet.width, sheet.height) / 1080.0
+    x = STAT_EDGE * scale
+    rule_y = sheet.height - (STAT_RULE_FROM_BOTTOM + (STAT_LIFT if lifted else 0)) * scale
+    ink = _bgr(KIDS_INK)
+    fade = f"\\fad({int(STAT_IN_SECONDS * 1000)},{int(STAT_OUT_SECONDS * 1000)})"
+    edge = f"\\3c&H{ink}&\\4c&H{ink}&\\4a&H80&"
+    for stat in stats:
+        figure = _clean(stat.figure)
+        if not figure or stat.end - stat.start < 0.8:
+            continue
+        caption = _clean(stat.caption)
+        _line(sheet, stat.start, stat.end,
+              f"{{\\an7\\pos({x:.0f},{rule_y - 10 * scale:.0f}){fade}{_kids_pop()}"
+              f"\\fs{KIDS_STAT_FIGURE_SIZE * scale:.0f}\\1c&H{_bgr(KIDS_COLOURS[0])}&{edge}"
+              f"\\bord{9 * scale:.1f}\\shad{6 * scale:.1f}}}{figure}", 3, "Kids")
+        if caption:
+            _line(sheet, stat.start + STAT_CAPTION_DELAY, stat.end,
+                  f"{{\\an7\\pos({x + 4 * scale:.0f},{rule_y + 160 * scale:.0f}){fade}"
+                  f"\\fs{KIDS_STAT_CAPTION_SIZE * scale:.0f}\\1c&HFFFFFF&{edge}"
+                  f"\\bord{4 * scale:.1f}\\shad{3 * scale:.1f}}}{caption}", 3, "Kids")
+
+
+def kids_title_size(lines: Sequence[str], width: float, scale: float) -> float:
+    """The size a kids' title is set at: as big as fits its longest line."""
+    base = KIDS_TITLE_SIZE * (0.88 if len(lines) > 1 else 1.0) * scale
+    longest = max((len(line) for line in lines), default=1)
+    return base * min(1.0, 0.84 * width / max(1.0, longest * base * KIDS_TITLE_LETTER))
+
+
+def _kids_title(sheet: _Sheet, title: Optional[Title]) -> None:
+    """The title in orange letters with a white edge, each coming up after
+    the one before, over a row of coloured dots and the tagline. "On black" is
+    on paper here: a warm cream instead of the black."""
+    if title is None:
+        return
+    lines = [line for line in kids_title_lines(title.text) if line]
+    if not lines or title.end - title.start < 1.0:
+        return
+    scale = min(sheet.width, sheet.height) / 1080.0
+    width, height = sheet.width, sheet.height
+    ink = _bgr(KIDS_INK)
+    size = kids_title_size(lines, width, scale)
+    centre, middle = width / 2, height * 0.46
+    if title.on_black:
+        _line(sheet, title.start, title.end,
+              f"{{\\an7\\pos(0,0)\\fad(130,330)\\1c&H{_bgr(KIDS_PAPER)}&\\p1}}"
+              f"{_box(0, 0, width, height)}{{\\p0}}", 5, "Kids")
+    else:
+        _line(sheet, title.start, title.end,
+              f"{{\\an7\\pos(0,0)\\fad(500,700)\\1c&H000000&\\1a&H78&\\p1}}"
+              f"{_box(0, 0, width, height)}{{\\p0}}", 0, "Kids")
+    letters = sum(1 for line in lines for char in line if char != " ")
+    step = int(1000 * min(KIDS_TITLE_STAGGER, KIDS_TITLE_STAGGER_MOST / max(1, letters)))
+    rows, number = [], 0
+    for line in lines:
+        # An unseen stroke as tall as a letter gets: the line keeps its height
+        # while the letters grow, so nothing jumps.
+        row = "{\\alpha&HFF&\\fscx1\\fscy118}|{\\alpha&H00&\\fscx100}"
+        for char in line:
+            if char == " ":
+                row += " "
+                continue
+            begins = number * step
+            row += (f"{{\\1c&H{_bgr(KIDS_TITLE_COLOUR)}&\\fscy0"
+                    f"\\t({begins},{begins + 140},\\fscy118)"
+                    f"\\t({begins + 140},{begins + 260},\\fscy100)}}{char}")
+            number += 1
+        rows.append(row)
+    words_from = title.start + 0.15
+    _line(sheet, words_from, title.end,
+          f"{{\\an5\\pos({centre:.0f},{middle:.0f})\\fad(0,400)\\fs{size:.0f}"
+          f"\\3c&HFFFFFF&\\4c&H{ink}&\\4a&H90&\\bord{size * 0.05:.1f}\\shad{size * 0.03:.1f}}}"
+          + "\\N".join(rows), 7, "Kids")
+    under = middle + len(lines) * size * 0.59 + 44 * scale
+    radius = 11 * scale
+    for at in range(5):
+        x = centre + (at - 2) * 44 * scale
+        _line(sheet, words_from + 0.3, title.end,
+              f"{{\\an5\\pos({x:.0f},{under:.0f})\\fad(0,400){_kids_pop(at * 70)}"
+              f"\\1c&H{_bgr(KIDS_COLOURS[(at + 1) % len(KIDS_COLOURS)])}&\\p1}}"
+              f"{_dot(radius)}{{\\p0}}", 7, "Kids")
+    tagline = _clean(title.tagline)
+    if tagline:
+        colour = (f"\\1c&H{ink}&" if title.on_black
+                  else f"\\1c&HFFFFFF&\\3c&H{ink}&\\bord{4 * scale:.1f}")
+        _line(sheet, title.start + 0.6, title.end,
+              f"{{\\an5\\pos({centre:.0f},{under + 64 * scale:.0f})\\fad(400,400)"
+              f"\\fs{50 * scale:.0f}{colour}}}{tagline}", 7, "Kids")
+
+
 # The timeline strip. Every number is a unit of a 1080-high frame, and the
 # editor's preview (``drawDirectionTimeline`` in editor.js, ``.dir-timeline``
 # in editor.css) draws from the same ones: change them together.
@@ -944,7 +1159,12 @@ def build(
             # A stat has the lower left, where the strip is.
             holes += [(stat.start, stat.end) for stat in stats]
         _timelines(sheet, timelines, holes, top)
-    _stats(sheet, stats, stat_lifted(style, bool(cues)))
-    _cards(sheet, title_cards)
-    _title(sheet, title)
+    if design_of(style) == "kids":
+        _kids_stats(sheet, stats, stat_lifted(style, bool(cues)))
+        _kids_cards(sheet, title_cards)
+        _kids_title(sheet, title)
+    else:
+        _stats(sheet, stats, stat_lifted(style, bool(cues)))
+        _cards(sheet, title_cards)
+        _title(sheet, title)
     return _header(sheet) + "\n".join(sheet.events) + "\n"

@@ -86,7 +86,7 @@ const ui = {
   effectsToggle: el("effects-toggle"), effectsPanel: el("effects-panel"),
   effectsTransition: el("effects-transition"), effectsMotion: el("effects-motion"),
   effectsApply: el("effects-apply"), effectsOwn: el("effects-own"),
-  effectsFinish: el("effects-finish"),
+  effectsFinish: el("effects-finish"), effectsDesign: el("effects-design"),
   effectsSave: el("effects-save"), effectsClose: el("effects-close"),
   effectsNote: el("effects-note"),
   publishToggle: el("publish-toggle"), publishPanel: el("publish-panel"),
@@ -7027,6 +7027,40 @@ async function deleteCard(card) {
   }
 }
 
+/** The design of the title, the cards and the figures, to choose in the panel
+    of any one of them. It is the video's: they all change together, and the
+    preview shows it at once. Nothing is drawn when the server offers none. */
+function drawDesignField(group) {
+  const found = state.direction || {};
+  const designs = found.designs || [];
+  if (!designs.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "field";
+  const caption = document.createElement("label");
+  caption.textContent = "Design";
+  const select = document.createElement("select");
+  for (const design of designs) {
+    const option = document.createElement("option");
+    option.value = design.id;
+    option.textContent = design.label;
+    select.appendChild(option);
+  }
+  select.value = found.design || designs[0].id;
+  select.addEventListener("change", () => run("Changing the design", async () => {
+    await call("PUT", `/tasks/${encodeURIComponent(state.taskId)}/effects`, {
+      title_design: select.value,
+    });
+    await loadDirection();
+    return "";
+  }));
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = "The title, the title cards and the figures of this video "
+    + "share one design.";
+  wrap.append(caption, select);
+  group.append(wrap, hint);
+}
+
 function drawCardPanel(card) {
   const fresh = card.start === null;
   ui.inspTitle.textContent = fresh ? "New title card" : "Title card";
@@ -7056,6 +7090,7 @@ function drawCardPanel(card) {
   const title = field("Title", "title", CARD_TITLE_CHARS, "December 1978");
   field("Second line (optional)", "subtitle", CARD_SUBTITLE_CHARS,
     "West Summerdale Avenue");
+  drawDesignField(says);
   ui.inspBody.appendChild(says);
 
   const when = inspectorGroup("When it appears");
@@ -7233,9 +7268,19 @@ function drawDirection() {
   const box = ui.direction.style;
   box.setProperty("--u", unitPx + "px");
   box.setProperty("--squeeze", String(squeeze));
+  // The design the render draws them in (ass_subtitles.py, DESIGNS).
+  const kids = found.design === "kids";
+  ui.direction.classList.toggle("kids", kids);
   if (found.card_font) {
+    // A browser on Windows knows "Arial Rounded MT Bold" as the bold of
+    // "Arial Rounded MT": both names are asked for.
+    const face = String(found.card_font).replace(/"/g, "");
+    const family = face.replace(/ Bold$/, "");
     box.setProperty("--card-font",
-      `"${String(found.card_font).replace(/"/g, "")}", "Arial Narrow", sans-serif`);
+      `"${face}", ${family === face ? "" : `"${family}", `}`
+      + (kids ? '"Comic Sans MS", sans-serif' : '"Arial Narrow", sans-serif'));
+  } else {
+    box.removeProperty("--card-font");
   }
 
   // 片名：整个画面压暗，正中一行大字。长的缩到放得下（字宽照字数估，和
@@ -7248,8 +7293,12 @@ function drawDirection() {
   let dim = 0;
   const onBlack = !!(title && title.on_black);
   ui.direction.classList.toggle("black-title", onBlack);
-  if (title && at >= title.start && at < title.end) {
+  if (kids && title && at >= title.start && at < title.end) {
+    ({ shown, dim } = drawKidsTitle(found, title, at, unitPx));
+  } else if (title && at >= title.start && at < title.end) {
     const text = String(title.text || "");
+    state.kidsTitle = "";
+    ui.dirTagline.style.opacity = "";
     ui.dirTitleText.textContent = text;
     ui.dirTagline.textContent = String(title.tagline || "");
     ui.dirTagline.hidden = !String(title.tagline || "").trim();
@@ -7287,7 +7336,23 @@ function drawDirection() {
     return;
   }
   const card = cards[index];
-  const key = `${index}:${unitPx}:${card.title}:${card.subtitle}`;
+  const key = `${index}:${unitPx}:${card.title}:${card.subtitle}:${found.design || ""}`;
+  if (kids) {
+    // A sticker that pops in (ass_subtitles.py, _kids_cards).
+    if (state.directionCard !== key) {
+      state.directionCard = key;
+      ui.dirCardTitle.textContent = String(card.title || "");
+      ui.dirCardSub.textContent = String(card.subtitle || "");
+      ui.dirCard.classList.toggle("with-sub", !!String(card.subtitle || "").trim());
+      const text = Math.max(ui.dirCardTitle.offsetWidth, ui.dirCardSub.offsetWidth);
+      box.setProperty("--kwide", Math.min(text + 110 * unitPx,
+        ui.frame.clientWidth - 140 * unitPx) + "px");
+    }
+    const since = at - card.start;
+    ui.dirCard.style.opacity = String(unit(since / 0.12) * unit((card.end - at) / 0.35));
+    box.setProperty("--kpop", String(kidsPop(since)));
+    return;
+  }
   if (state.directionCard !== key) {
     state.directionCard = key;
     ui.dirCardTitle.textContent = String(card.title || "");
@@ -7304,6 +7369,85 @@ function drawDirection() {
   ui.dirCard.style.opacity = String(unit(since / 0.45) * unit((card.end - at) / 0.45));
   box.setProperty("--slide", (112 + 20 * unit(since / 0.6)) * unitPx + "px");
   box.setProperty("--slide-sub", (112 + 20 * unit(since / 0.75)) * unitPx + "px");
+}
+
+/** The bounce of the kids' design: small, a little too big, then its size
+    (ass_subtitles.py, `_kids_pop`). */
+function kidsPop(since) {
+  if (since <= 0) return 0.4;
+  if (since < 0.22) return 0.4 + 0.68 * since / 0.22;
+  if (since < 0.36) return 1.08 - 0.08 * (since - 0.22) / 0.14;
+  return 1;
+}
+
+/** A long title on two lines, broken at the space nearest its middle
+    (ass_subtitles.py, `kids_title_lines`). */
+function kidsTitleLines(text, most) {
+  const clean = String(text || "").trim().replace(/\s+/g, " ");
+  if (clean.length <= most || !clean.includes(" ")) return [clean];
+  const middle = clean.length / 2;
+  let at = -1;
+  for (let n = 0; n < clean.length; n += 1) {
+    if (clean[n] === " " && (at < 0 || Math.abs(n - middle) < Math.abs(at - middle))) at = n;
+  }
+  return [clean.slice(0, at), clean.slice(at + 1)];
+}
+
+/** The title of the kids' design at `at`: orange letters coming up
+    one after another, a row of dots and the tagline, on paper when the
+    title is "on black" (ass_subtitles.py, `_kids_title`). Answers with how
+    much of the words and of what is behind them shows. */
+function drawKidsTitle(found, title, at, unitPx) {
+  const how = found.kids || {};
+  const lines = kidsTitleLines(title.text, Number(how.two_lines) || 16).filter(Boolean);
+  const base = (Number(how.title_size) || 230) * (lines.length > 1 ? 0.88 : 1) * unitPx;
+  const longest = Math.max(1, ...lines.map((line) => line.length));
+  const size = base * Math.min(1,
+    0.84 * ui.frame.clientWidth / (longest * base * (Number(how.letter) || 0.6)));
+  const key = `${title.text}:${size}`;
+  if (state.kidsTitle !== key) {
+    state.kidsTitle = key;
+    ui.dirTitleText.textContent = "";
+    let number = 0;
+    for (const line of lines) {
+      const row = document.createElement("div");
+      for (const char of line) {
+        if (char === " ") { row.appendChild(document.createTextNode(" ")); continue; }
+        const letter = document.createElement("span");
+        letter.textContent = char;
+        letter.style.color = how.title_colour || "#FF8A3D";
+        row.appendChild(letter);
+        number += 1;
+      }
+      ui.dirTitleText.appendChild(row);
+    }
+  }
+  const letters = ui.dirTitleText.querySelectorAll("span");
+  const step = Math.min(Number(how.stagger) || 0.06,
+    (Number(how.stagger_most) || 0.9) / Math.max(1, letters.length));
+  const since = at - title.start - 0.15;
+  letters.forEach((letter, number) => {
+    const grown = since - number * step;
+    let tall = 1;
+    if (grown <= 0) tall = 0;
+    else if (grown < 0.14) tall = 1.18 * grown / 0.14;
+    else if (grown < 0.26) tall = 1.18 - 0.18 * (grown - 0.14) / 0.12;
+    letter.style.transform = `scaleY(${tall})`;
+  });
+  const box = ui.direction.style;
+  box.setProperty("--kids-size", size + "px");
+  box.setProperty("--kids-under", lines.length * size * 0.59 + 44 * unitPx + "px");
+  box.setProperty("--kpop-dots", String(kidsPop(since - 0.3)));
+  ui.dirTagline.textContent = String(title.tagline || "");
+  ui.dirTagline.hidden = !String(title.tagline || "").trim();
+  ui.dirTagline.style.opacity = String(unit((at - title.start - 0.6) / 0.4));
+  const leaving = unit((title.end - at) / 0.4);
+  return {
+    shown: since >= 0 ? leaving : 0,
+    dim: title.on_black
+      ? unit((at - title.start) / 0.13) * unit((title.end - at) / 0.33)
+      : 0.53 * unit((at - title.start) / 0.5) * unit((title.end - at) / 0.7),
+  };
 }
 
 /** A stat as the finished video has it at `at`: the darkened lower left, the
@@ -7327,6 +7471,7 @@ function drawDirectionStat(found, at, unitPx) {
   box.style.setProperty("--stat-y",
     ui.frame.clientHeight - (Number(how.rule_from_bottom) || 320) * unitPx + "px");
   box.style.setProperty("--stat-rule", String(grown));
+  box.style.setProperty("--kpop", String(kidsPop(since)));
   box.style.setProperty("--stat-rise",
     (Number(how.rise) || 14) * (1 - grown) * unitPx + "px");
   box.style.setProperty("--stat-spread", String(0.035 + 0.03 * through));
@@ -8865,6 +9010,12 @@ function fillEffectsPanel(data) {
   for (const look of looks) lookLabels[look.id] = look.label;
   fill(ui.effectsFinish, [""].concat(looks.map((look) => look.id)), lookLabels, "");
   ui.effectsFinish.value = data.finish_look || "";
+  // The design of the title, the cards and the figures.
+  const designs = data.title_designs || [];
+  const designLabels = {};
+  for (const design of designs) designLabels[design.id] = design.label;
+  fill(ui.effectsDesign, designs.map((design) => design.id), designLabels,
+    data.title_design || "documentary");
 
   const own = Number(data.scenes_with_own_transition || 0);
   ui.effectsOwn.textContent = own
@@ -8898,9 +9049,12 @@ ui.effectsSave.addEventListener("click", () => run("Saving the effects", async (
     transition: ui.effectsTransition.value,
     image_motion: ui.effectsMotion.value,
     finish_look: ui.effectsFinish.value,
+    title_design: ui.effectsDesign.value,
     apply_to_scenes: ui.effectsApply.checked,
   });
   closeEffects();
+  // The design is part of the direction the preview draws.
+  await loadDirection();
   return "";
 }));
 

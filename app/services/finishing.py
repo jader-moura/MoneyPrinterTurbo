@@ -599,13 +599,32 @@ def _contrast_colour(colour: str) -> str:
     return "#FFD73F" if blue > 150 else "#FFFFFF"
 
 
-def _card_font() -> Tuple[str, int]:
+def design_of(params: Any) -> str:
+    """The design this video's title, cards and stats are drawn in: a key of
+    ``ass_subtitles.DESIGNS``. One that is not known is the documentary one."""
+    name = str(getattr(params, "title_design", "") or "").strip()
+    return name if name in ass_subtitles.DESIGNS else "documentary"
+
+
+# A round, heavy face for the kids' design, the first of these the machine has.
+_KIDS_FONTS = (("ARLRDBD.TTF", "Arial Rounded MT Bold"),
+               ("comicbd.ttf", "Comic Sans MS"))
+
+
+def _card_font(design: str = "documentary") -> Tuple[str, int]:
     """标题卡和片名用什么字体、横向压到百分之几。
 
     Windows 自带的 Bahnschrift 是 DIN 那一路的字，压到 78% 就是纪录片里常见的
     窄体标题字。别的系统上没有它：用字幕的字体，不压。
+
+    The kids' design has a round face instead, never squeezed.
     """
     windows = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or ""
+    if design == "kids":
+        for file_name, family in _KIDS_FONTS:
+            if windows and os.path.isfile(os.path.join(windows, "Fonts", file_name)):
+                return family, 100
+        return "", 100
     if windows and os.path.isfile(os.path.join(windows, "Fonts", "bahnschrift.ttf")):
         return "Bahnschrift", 78
     return "", 100
@@ -636,8 +655,10 @@ def subtitle_style(params: VideoParams) -> ass_subtitles.Style:
     elif background is True:
         box = "#000000"
     highlight = str(setting("highlight_color") or "").strip()
-    card_font, card_squeeze = _card_font()
+    design = design_of(params)
+    card_font, card_squeeze = _card_font(design)
     return ass_subtitles.Style(
+        design=design,
         card_font=card_font,
         card_squeeze=card_squeeze,
         serif_font=_serif_font(),
@@ -1454,7 +1475,8 @@ def editor_direction(
     cards = title_cards(
         task_dir, params, words, duration,
         planned=direction.cards if direction.planned else None, ask=False)
-    font, squeeze = _card_font()
+    design = design_of(params)
+    font, squeeze = _card_font(design)
     title = direction.title
     if title is not None and title.end - title.start < 1.0:
         title = None
@@ -1536,6 +1558,19 @@ def editor_direction(
         ],
         "card_font": font,
         "card_squeeze": squeeze,
+        # The design they are drawn in, and the numbers the kids' one uses.
+        "design": design,
+        "designs": [{"id": name, "label": label}
+                    for name, label in ass_subtitles.DESIGNS.items()],
+        "kids": {
+            "colours": list(ass_subtitles.KIDS_COLOURS),
+            "title_colour": ass_subtitles.KIDS_TITLE_COLOUR,
+            "title_size": ass_subtitles.KIDS_TITLE_SIZE,
+            "two_lines": ass_subtitles.KIDS_TITLE_TWO_LINES,
+            "letter": ass_subtitles.KIDS_TITLE_LETTER,
+            "stagger": ass_subtitles.KIDS_TITLE_STAGGER,
+            "stagger_most": ass_subtitles.KIDS_TITLE_STAGGER_MOST,
+        },
         "timelines": [
             {
                 "start": round(line.start, 3), "end": round(line.end, 3),

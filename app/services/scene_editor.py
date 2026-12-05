@@ -48,6 +48,7 @@ from app.models.schema import (
 from app.services import llm, material, picture_shelf, reference_image
 from app.services import edit_history, scene_manifest, scene_plan, task_artifacts, timeline
 from app.services import bgm, finishing, transition_sound, voice
+from app.services.utils import ass_subtitles
 from app.utils import subtitle_reader, subtitle_writer
 from app.services import state as sm
 from app.services import task as tm
@@ -3340,6 +3341,12 @@ def video_effects(task_id: str) -> dict:
             {"id": look, "label": spec["label"]}
             for look, spec in finishing.LOOKS.items()
         ],
+        # The design the title, the cards and the stats are drawn in.
+        "title_design": finishing.design_of(params),
+        "title_designs": [
+            {"id": name, "label": label}
+            for name, label in ass_subtitles.DESIGNS.items()
+        ],
         # 界面要据此说清楚"改了这个，那几段还是不跟着变"。
         "scenes_with_own_transition": sum(
             1 for scene in scenes if str(scene.get("transition") or "").strip()
@@ -3355,6 +3362,7 @@ def set_video_effects(
     image_motion: str | None = None,
     apply_to_scenes: bool = False,
     finish_look: str | None = None,
+    title_design: str | None = None,
 ) -> dict:
     """一次改掉整条片子的转场（和运镜、成片精修）。
 
@@ -3398,6 +3406,15 @@ def set_video_effects(
                     f"{', '.join(finishing.LOOKS)} (or empty to turn it off)"
                 )
             fields["finish_look"] = look
+
+        if title_design is not None:
+            design = str(title_design).strip()
+            if design and design not in ass_subtitles.DESIGNS:
+                raise SceneError(
+                    f"unknown title design {design!r}; pick one of: "
+                    f"{', '.join(ass_subtitles.DESIGNS)}"
+                )
+            fields["title_design"] = design
 
         if fields:
             _patch_params(task_id, **fields)

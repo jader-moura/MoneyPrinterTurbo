@@ -438,9 +438,11 @@ function drawDirectionItemPanel(item) {
       " Cold-open score: music made for this video from the first frame up "
       + "to the title (the title must come at least 12 seconds in)"));
     says.appendChild(scored);
+    drawDesignField(says);
   } else if (item.kind === "stat") {
     first = field("Figure", "figure", "7 bodies");
     field("What it counts (optional)", "caption", "found in her garden in three days");
+    drawDesignField(says);
   } else if (item.kind === "ambience") {
     choice("Sound", "sound", [["wind", "Wind"], ["room", "Room tone"]]);
     drawLevelField(says, item);

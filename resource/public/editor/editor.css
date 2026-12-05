@@ -1492,6 +1492,130 @@ body {
   transform: translateX(var(--slide-sub, 0px)) scaleX(min(1, calc(var(--squeeze) + .1)));
 }
 
+/* ---------- The kids' design ----------
+
+   The same title, cards and stats drawn another way (ass_subtitles.py,
+   ``_kids_title``, ``_kids_cards``, ``_kids_stats``): a round face, bright
+   colours, things that pop in. Every number is that file's. A stroke here is
+   twice the border there: CSS draws it on the outline, half of it inside. */
+.direction.kids .dir-title-text,
+.direction.kids.black-title .dir-title-text {
+  top: 46%;
+  font-family: var(--card-font);
+  font-weight: 400;
+  font-size: var(--kids-size, 100px);
+  letter-spacing: 0;
+  line-height: 1.18;
+  text-align: center;
+  text-transform: none;
+  white-space: pre;
+  color: #fff;
+  -webkit-text-stroke: calc(var(--kids-size, 100px) * .1) #fff;
+  paint-order: stroke fill;
+  text-shadow: calc(var(--kids-size, 100px) * .03) calc(var(--kids-size, 100px) * .03) 0
+    rgba(74, 44, 23, .44);
+  transform: translate(-50%, -50%);
+}
+.direction.kids .dir-title-text span {
+  display: inline-block;
+  transform-origin: 50% 85%;
+}
+.direction.kids.black-title .dir-dim { background: #fff6e0; }
+/* The row of dots under the title: the middle one, and two each side. */
+.direction.kids .dir-rule,
+.direction.kids.black-title .dir-rule {
+  top: calc(46% + var(--kids-under, 0px));
+  width: calc(22 * var(--u));
+  height: calc(22 * var(--u));
+  margin-left: calc(-11 * var(--u));
+  margin-top: calc(-11 * var(--u));
+  border-radius: 50%;
+  background: #6bcb77;
+  box-shadow:
+    calc(-88 * var(--u)) 0 0 #4d96ff, calc(-44 * var(--u)) 0 0 #f0567a,
+    calc(44 * var(--u)) 0 0 #ff8a3d, calc(88 * var(--u)) 0 0 #2ec4b6;
+  transform: scale(var(--kpop-dots, 1));
+}
+.direction.kids .dir-tagline,
+.direction.kids.black-title .dir-tagline {
+  top: calc(46% + var(--kids-under, 0px) + 64 * var(--u));
+  font-size: calc(50 * var(--u));
+  letter-spacing: 0;
+  text-transform: none;
+  color: #fff;
+  -webkit-text-stroke: calc(8 * var(--u)) #4a2c17;
+  paint-order: stroke fill;
+  text-shadow: none;
+  transform: translate(-50%, -50%);
+}
+.direction.kids.black-title .dir-tagline {
+  color: #4a2c17;
+  -webkit-text-stroke: 0;
+}
+.direction.kids .dir-bar { display: none; }
+.direction.kids .dir-plate {
+  left: calc(60 * var(--u));
+  top: calc(56 * var(--u));
+  width: var(--kwide, 0px);
+  height: calc(150 * var(--u));
+  box-sizing: content-box;
+  margin: calc(-7 * var(--u));
+  border: calc(7 * var(--u)) solid #fff;
+  border-radius: calc(47 * var(--u));
+  background: #ffc93c;
+  filter: none;
+  box-shadow: calc(8 * var(--u)) calc(10 * var(--u)) 0 rgba(74, 44, 23, .44);
+  transform: rotate(-2deg) scale(var(--kpop, 1));
+}
+.direction.kids .dir-card.with-sub .dir-plate { height: calc(216 * var(--u)); }
+.direction.kids .dir-card-title,
+.direction.kids .dir-card-sub {
+  left: calc(60 * var(--u) + var(--kwide, 0px) / 2);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  text-shadow: none;
+  color: #4a2c17;
+  transform-origin: 50% 50%;
+  transform: translate(-50%, -50%) rotate(-2deg) scale(var(--kpop, 1));
+}
+.direction.kids .dir-card-title {
+  top: calc(131 * var(--u));
+  font-size: calc(84 * var(--u));
+}
+.direction.kids .dir-card.with-sub .dir-card-title { top: calc(134 * var(--u)); }
+.direction.kids .dir-card-sub {
+  top: calc(212 * var(--u));
+  font-size: calc(44 * var(--u));
+  opacity: .81;
+}
+.direction.kids .dir-stat-plate,
+.direction.kids .dir-stat-rule { display: none; }
+.direction.kids .dir-stat-figure,
+.direction.kids .dir-stat-caption {
+  font-family: var(--card-font);
+  letter-spacing: 0;
+  text-transform: none;
+  paint-order: stroke fill;
+}
+.direction.kids .dir-stat-figure {
+  top: calc(var(--stat-y, 0px) - 10 * var(--u));
+  font-size: calc(150 * var(--u));
+  color: #ffc93c;
+  -webkit-text-stroke: calc(18 * var(--u)) #4a2c17;
+  text-shadow: calc(6 * var(--u)) calc(6 * var(--u)) 0 rgba(74, 44, 23, .5);
+  transform-origin: 0 0;
+  transform: scale(var(--kpop, 1));
+}
+.direction.kids .dir-stat-caption {
+  left: calc(var(--stat-edge, 0px) + 4 * var(--u));
+  top: calc(var(--stat-y, 0px) + 160 * var(--u));
+  font-size: calc(46 * var(--u));
+  color: #fff;
+  -webkit-text-stroke: calc(8 * var(--u)) #4a2c17;
+  text-shadow: calc(3 * var(--u)) calc(3 * var(--u)) 0 rgba(74, 44, 23, .5);
+}
+
 /* The timeline strip. The numbers are the ones in ass_subtitles.py
    (``_timelines``): --tl-edge and --tl-y come from the server with the
    direction, --tl-x is where the marker is now (JS). */
