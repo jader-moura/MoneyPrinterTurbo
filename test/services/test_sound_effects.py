@@ -277,7 +277,7 @@ class TestThePage:
 
     def test_the_clip_starts_before_its_point_by_what_leads_in(self):
         drawn = _function("drawDirectionItems", BY_HAND)
-        assert "(item.start - lead) * px" in drawn and "sfx-point" in drawn
+        assert "tx(item.start - lead)" in drawn and "sfx-point" in drawn
         assert "Number(mark.dataset.lead)" in _function("startDirectionDrag", BY_HAND)
 
     def test_the_preview_plays_them_from_where_the_playhead_finds_them(self):

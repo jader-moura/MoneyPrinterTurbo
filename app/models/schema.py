@@ -1181,6 +1181,25 @@ class SceneCameraRequest(BaseModel):
     amount: Optional[float] = None
 
 
+class MediaPlaceRequest(BaseModel):
+    """A media clip put at a cut of the timeline. ``slot`` scenes play before
+    it. ``source`` is the index of the scene that keeps the clip being moved;
+    without it ``file``, a video the task already keeps, is added there."""
+
+    file: Optional[str] = Field(default="", max_length=300)
+    slot: int = Field(default=0, ge=0)
+    source: Optional[int] = Field(default=None, ge=0)
+
+
+class SceneMediaRequest(BaseModel):
+    """The media clip kept on a scene. ``file`` is the name of a video the
+    task keeps; empty takes the clip away. ``at`` is ``before`` the scene
+    (the default) or ``after`` it."""
+
+    file: Optional[str] = Field(default="", max_length=300)
+    at: Optional[str] = Field(default="before", max_length=10)
+
+
 class SceneMapRequest(BaseModel):
     """A locator map to show on a scene in place of its picture."""
 

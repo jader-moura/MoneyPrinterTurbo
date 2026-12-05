@@ -1574,6 +1574,14 @@ def generate_final_videos(
                 }
             )
 
+        # A video of the user's own, played inside the finished file (``media_clip``).
+        # After either renderer, so neither grades it, subtitles it or puts
+        # music under it. Imported here: it imports the scene editor.
+        from app.services import media_clip
+
+        media_clip.insert_for_task(
+            task_id, final_video_path, params, made_cuts=clip_boundaries)
+
         final_video_paths.append(final_video_path)
         combined_video_paths.append(combined_video_path)
         _progress += 50 / params.video_count / 2
@@ -2741,6 +2749,10 @@ def _find_scenes_for_photos(task_id: str, params) -> None:
         cameras = scene_editor.place_planned_cameras(task_id, planned)
         if cameras:
             logger.info(f"{cameras} scenes of {task_id} have a camera move")
+        from app.services import media_clip
+
+        if media_clip.place_planned(task_id, planned):
+            logger.info(f"{task_id} plays a media clip")
         logger.info(
             f"the scene plan draws {named} of {len(planned)} scenes of "
             f"{task_id} from a photo"

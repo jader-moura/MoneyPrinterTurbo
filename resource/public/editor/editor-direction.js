@@ -110,10 +110,10 @@ function drawDirectionItems(lane, ready, px) {
     const mark = document.createElement("div");
     mark.dataset.item = item.id;
     mark.title = directionItemTip(item);
-    mark.style.left = item.start * px + "px";
+    mark.style.left = tx(item.start) + "px";
     if (kind.lasts) {
       mark.className = `dir-mark dir-item ${kind.css} ${kind.row}`;
-      mark.style.width = Math.max(6, (item.end - item.start) * px) + "px";
+      mark.style.width = Math.max(6, tw(item.start, item.end)) + "px";
       mark.textContent = directionItemLabel(item);
       for (const side of ["left", "right"]) {
         const grip = document.createElement("span");
@@ -129,7 +129,7 @@ function drawDirectionItems(lane, ready, px) {
       mark.className = `dir-mark dir-item ${kind.css} ${kind.row}`
         + (item.missing ? " missing" : "");
       mark.dataset.lead = String(lead);
-      mark.style.left = (item.start - lead) * px + "px";
+      mark.style.left = tx(item.start - lead) + "px";
       mark.style.width = Math.max(10, (Number(item.seconds) || 1) * px) + "px";
       mark.textContent = directionItemLabel(item);
       const point = document.createElement("span");
@@ -204,8 +204,8 @@ function startDirectionDrag(event, item, mode) {
       end = Math.max(item.start + DIRECTION_SHORTEST, Math.min(total, end));
     }
     mark.classList.add("dragging");
-    mark.style.left = (start - (Number(mark.dataset.lead) || 0)) * px + "px";
-    if (kind.lasts) mark.style.width = Math.max(6, (end - start) * px) + "px";
+    mark.style.left = tx(start - (Number(mark.dataset.lead) || 0)) + "px";
+    if (kind.lasts) mark.style.width = Math.max(6, tw(start, end)) + "px";
   };
 
   const onUp = () => {
@@ -592,8 +592,8 @@ function drawPauseMarks() {
     mark.className = "pause-mark" + (pause.seconds > 0 ? "" : " recorded");
     // The silence sits at the end of the gap's own length, before the next line.
     const start = Math.max(line.end, next.start - whole);
-    mark.style.left = start * px + "px";
-    mark.style.width = Math.max(4, (next.start - start) * px - 2) + "px";
+    mark.style.left = tx(start) + "px";
+    mark.style.width = Math.max(4, tw(start, next.start) - 2) + "px";
     mark.textContent = `${whole.toFixed(1)}s`;
     mark.title = `Pause after line ${pause.line + 1}: `
       + (pause.seconds > 0 ? `${pause.seconds.toFixed(1)}s added here` : "")

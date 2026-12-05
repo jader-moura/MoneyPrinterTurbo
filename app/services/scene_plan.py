@@ -286,6 +286,8 @@ def _direction(entry: dict, number: int) -> dict:
         found["effects"] = effects
     if entry.get("camera") not in (None, "", False):
         found["camera"] = _camera(entry["camera"], number)
+    if entry.get("media") not in (None, "", False):
+        found["media"] = _media(entry["media"], number)
     return found
 
 
@@ -402,6 +404,22 @@ def _camera(value: Any, number: int) -> dict:
     return found
 
 
+def _media(value: Any, number: int) -> dict:
+    """A video file of the user's own, played before this scene or after it
+    with its own sound (``media_clip``)."""
+    from app.services import media_clip
+
+    try:
+        found = media_clip.checked(value)
+    except media_clip.MediaClipError as exc:
+        raise ScenePlanError(f"scene {number}: {exc}") from None
+    if found is None:
+        raise ScenePlanError(
+            f'scene {number}: the media clip needs a "file": the full path of a '
+            "video file")
+    return found
+
+
 def catalogue() -> str:
     """Everything a plan can name: the sound effects (the ones the app makes
     and the recorded files on this machine), the effects on the picture and
@@ -438,6 +456,10 @@ def catalogue() -> str:
     for name, (label, what, two) in camera_moves.MOVES.items():
         lines.append(f"    {name:<22} {label}: {what}"
                      + (' Also "x2", "y2".' if two else ""))
+    lines.append("")
+    lines.append("MEDIA CLIP  (\"media\": the full path of a video file, the same with "
+                 "\"@after\", or {\"file\", \"at\": before|after})")
+    lines.append("    a video of your own, played before or after that scene with its own sound")
     return "\n".join(lines)
 
 
@@ -875,7 +897,7 @@ def directed(plan_scenes: Any) -> bool:
 #: 给一条已经做出来的片子补导演项时，一段上能写的那几样。
 _REDIRECT_FIELDS = ("card", "stat", "impact", "music", "ambience", "pause_after",
                     "map", "timeline", "sound", "sounds", "effect", "effects",
-                    "camera")
+                    "camera", "media")
 
 
 def _scene_numbers(key: Any, total: int) -> List[int]:
@@ -1020,6 +1042,8 @@ def outline(plan_scenes: List[dict]) -> str:
             marks.append(f"effect {effect['name']} ({effect['at']})")
         if direction.get("camera"):
             marks.append(f"camera {direction['camera']['move']}")
+        if direction.get("media"):
+            marks.append(f"media clip {direction['media']['at']}")
         if direction.get("pause_after"):
             marks.append(f"pause {direction['pause_after']:g}s")
         lines.append(
@@ -1249,6 +1273,9 @@ def report(plan: dict) -> str:
         if having("camera"):
             noted.append(f"camera move on scene{'' if len(having('camera')) == 1 else 's'} "
                          f"{_runs(having('camera'))}")
+        for at in having("media"):
+            one = scenes[at - 1]["direction"]["media"]
+            noted.append(f"media clip {os.path.basename(one['file'])} {one['at']} scene {at}")
         dated = [at for at in having("timeline")
                  if scenes[at - 1]["direction"]["timeline"].get("date")]
         if dated:

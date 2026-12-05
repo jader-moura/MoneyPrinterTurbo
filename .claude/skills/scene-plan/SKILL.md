@@ -1,6 +1,6 @@
 ---
 name: scene-plan
-description: Write a scene plan for a MoneyPrinterTurbo video - the narration divided into scenes, one image prompt per scene, which scenes are drawn from a real photo (image-to-image) instead of from text, and the direction of the edit (title, title cards, pauses, impacts, music dropouts, ambience, locator maps, sound effects, effects on the picture such as a flash or a shake, and camera moves) - and export it as a JSON file to paste into the editor's new-video form. Also plan a narrated video that plays real sound from a YouTube video at some moments (a confession, an emergency call), or a video made entirely over such a recording, where the pictures show what is being said. Also add or change the direction of a video that already exists, without re-recording it. Use when asked to plan, storyboard, direct or divide a video into scenes, to turn a topic or a finished script into a scene plan, or to add a title, cards, impacts, pauses, silence, ambience, a map, sound effects, picture effects or camera moves to an existing video.
+description: Write a scene plan for a MoneyPrinterTurbo video - the narration divided into scenes, one image prompt per scene, which scenes are drawn from a real photo (image-to-image) instead of from text, and the direction of the edit (title, title cards, pauses, impacts, music dropouts, ambience, locator maps, sound effects, effects on the picture such as a flash or a shake, camera moves, and a video file of the user's own played between scenes) - and export it as a JSON file to paste into the editor's new-video form. Also plan a narrated video that plays real sound from a YouTube video at some moments (a confession, an emergency call), or a video made entirely over such a recording, where the pictures show what is being said. Also add or change the direction of a video that already exists, without re-recording it. Use when asked to plan, storyboard, direct or divide a video into scenes, to turn a topic or a finished script into a scene plan, or to add a title, cards, impacts, pauses, silence, ambience, a map, sound effects, picture effects, camera moves or a video of the user's own (a channel opening, a vinheta (a short intro clip)) to an existing video.
 ---
 
 # Scene plan
@@ -225,6 +225,7 @@ same file:
 | `sound` | a scene | A **sound effect** from the catalogue below, by its name: `"sound": "boom"`. `"boom@end"` lands it after the scene's last word instead of before its first. In full: `{"name": "riser_short", "at": "start", "level": -4}` (`level` is decibels, -18 to +6). Several: `"sounds": ["riser_short", "boom@end"]`. A sound that *leads up* to its moment (a riser, a reverse swell) ends there: `"riser_short"` on a scene is heard during the two seconds before that scene is spoken. |
 | `effect` | a scene | An **effect on the picture** from the list below: `"effect": "flash"`. A *moment* (flash, shake) lands where the scene starts to be spoken, or with `"flash@end"` where it ends. A *stretch* (black and white, blur) is on for the whole scene; give the same one to neighbouring scenes to keep it on. In full: `{"name": "shake", "at": "end", "strength": 1.5, "seconds": 0.8}` (`strength` 0.5 to 1.5). Several: `"effects": ["flash", "bw"]`. |
 | `camera` | a scene | A **camera move** on this scene's picture or animated clip, from the list below: `{"move": "push_in", "x": 0.5, "y": 0.35, "amount": 0.3}`. `x` and `y` say where in the frame the move goes, from 0 to 1 counted from the top left corner (a face in a portrait frame is usually about `"y": 0.3`); `amount` is how far it zooms, 0.08 to 0.8. A `pan` also takes `x2`, `y2`, where it ends. Just the name works too: `"camera": "push_in"` goes to the middle. |
+| `media` | a scene | A **video file of the user's own** (the channel's opening clip, a jingle, something filmed elsewhere) plays just before this scene, with its own picture and sound: `"media": "C:/Users/me/Videos/intro.mp4"`, the full path of the file on this machine. `"media": "C:/Users/me/Videos/intro.mp4@after"` plays it after the scene instead (on the last scene, to close the video); in full, `{"file": "C:/Users/me/Videos/intro.mp4", "at": "after"}`. The file is copied into the video's own folder. The narration and the music wait while it plays, so the video is longer by the clip. |
 | `timeline` | a scene | A date on a **timeline strip** along the bottom of the frame: an axis from the earliest date to the latest, a tick for every dated scene, and a marker that slides to this scene's date when it starts to be spoken. `date` (at most 14 characters, with the year in figures: `"1978"`, `"Nov 12, 1988"`, `"Late 1960s"`, `"Fall 1986"`) is shown large above the marker; `label` (at most 36 characters) says what happened and stays for eight seconds. Also written `"Nov 12, 1988 \| Second day of digging"`. The strip is not up all the time: it comes up just before the marker moves, stays for eight seconds after, and is away until the next date (dates closer together than that keep it up). `"timeline": "end"` on a scene takes it off when that scene has been spoken; with no `"end"` it leaves after the last dated scene. Dates after an `"end"` start a new strip with its own axis. |
 
 ### What `sound`, `effect` and `camera` can name
@@ -307,6 +308,14 @@ How to use them:
   the upper third or to the left. When unsure, use the middle. Leave most
   scenes without one: a move on every scene is as flat as none. Not on a map
   scene, which already moves.
+
+- **Media clip.** Only when the user asks for one and gives the file (ask
+  for its full path; there is no list of them). It goes on the scene that
+  starts the story proper, right after the hook or the cold open (the scene
+  after the title, when there is one), on scene 1 when the user wants the
+  video to open with it, and never in the middle of a sentence: the scene
+  before it must end its sentence. A closing one is `"@after"` on the last
+  scene. It needs no Finish look.
 
 - **Timeline.** Use it where the story moves through dates faster than a
   viewer can hold them: a biography told in a minute, the months before a
@@ -454,6 +463,8 @@ The app refuses a plan that breaks any of these, so check them yourself first:
   eleven above, at `"start"`, `"end"` or `"whole"`, with a `strength` from 0.5
   to 1.5; every `camera` has a `move` that is one of the six above, `x`, `y`
   (and `x2`, `y2`) from 0 to 1 and an `amount` from 0.08 to 0.8;
+- every `media` is the full path of a video file that exists on this
+  machine, playing `"before"` or `"after"` its scene;
 - every `map` has `lat` from -85 to 85, `lon` from -180 to 180 and a `label`
   of at most 40 characters; `zoom`, if given, is one of `city`, `area`,
   `region`, `country`, `continent`, `world`; `width_km`, if given, is from 40
@@ -669,7 +680,10 @@ This only works for a video that was made from a scene plan.
 The user can also do this by hand in the editor, on any video with a Finish
 look: **+ Direction** above the timeline adds a title, a title card, a stat,
 an impact, ambience or a stretch without music at the playhead, and each one
-is then dragged, stretched or deleted on the Direction track. What they change
+is then dragged, stretched or deleted on the Direction track. (A video of
+the user's own is a clip of its own on the Video track, between the scenes:
+**+ Video** uploads a file and puts it at the cut nearest the playhead, it is
+dragged to another cut, and Delete removes it. It needs no Finish look.) What they change
 there is kept in `direction.json` in the video's folder, and while that file
 exists it decides the title, the stats and the sounds: a direction file
 written here for those is stored but not used (the command says so when it
@@ -709,9 +723,10 @@ direction file over it.
    `scenes` is keyed by scene number, or by a run like `"5-7"`. A scene named
    by several keys gets all of them. The fields are `card`, `stat`, `impact`,
    `music`, `ambience`, `pause_after`, `map`, `timeline`, `sound` (or
-   `sounds`), `effect` (or `effects`) and `camera`, with the same meanings and
-   the same rules as above. A `camera` is put on the scene that says that
-   line; leaving it out of the next file takes it off. The title takes `"on": "black"` and
+   `sounds`), `effect` (or `effects`), `camera` and `media`, with the same
+   meanings and the same rules as above. A `camera` or a `media` is put on
+   the scene that says that line; leaving it out of the next file takes it
+   off. The title takes `"on": "black"` and
    `"score": "cold open"` here too.
 
 3. Store it:

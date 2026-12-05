@@ -35,7 +35,8 @@ class TestZoomingTheTimeline:
 
     def test_centred_means_half_the_visible_width_before_it(self):
         body = _function("centerOnPlayhead")
-        assert "state.playhead * state.pxPerSecond" in body
+        # Where the playhead is drawn: media clips move it (editor-media.js).
+        assert "const at = playheadX();" in body
         assert "ui.scroll.clientWidth / 2" in body
         assert "ui.scroll.scrollLeft = Math.max(0," in body
 

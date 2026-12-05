@@ -792,6 +792,10 @@
        sits on the Direction track, where it is dragged and stretched. -->
   <button id="add-direction" class="btn small" disabled
     title="Add a title, a title card, a stat, an impact, ambience or a stretch without music at the playhead. On the Direction track: drag one to move it, drag an end to stretch it, click it to change it.">+ Direction</button>
+  <!-- Upload a video of your own: it becomes a clip of its own on the
+       timeline, between the scenes, with its own sound (editor-media.js). -->
+  <button id="add-media" class="btn small" disabled
+    title="Upload a video file of your own. It becomes a clip on the timeline at the cut nearest the playhead, and plays with its own picture and sound while the narration and the music wait. Drag it to another cut; press Delete to remove it. You can also drop a video file on the Video track.">+ Video</button>
   <!-- What is dragged catches on the edges of what is on the timeline. -->
   <button id="snap" class="btn small toggle" aria-pressed="true">Snap</button>
   <span class="spacer"></span>
@@ -843,6 +847,7 @@
 <script src="editor-audio.js"></script>
 <script src="editor-map.js"></script>
 <script src="editor-camera.js"></script>
+<script src="editor-media.js"></script>
 <script src="editor-fx.js"></script>
 <script src="editor-voice.js"></script>
 <script src="editor.js"></script>

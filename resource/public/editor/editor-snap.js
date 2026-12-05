@@ -99,7 +99,7 @@ function snapScrub(time, event) {
 }
 
 function showSnapGuide(at) {
-  ui.snapGuide.style.left = at * state.pxPerSecond + "px";
+  ui.snapGuide.style.left = tx(at, true) + "px";
   ui.snapGuide.hidden = false;
 }
 

@@ -377,6 +377,14 @@ def _normalise_scene(raw: Any, index: int) -> dict:
     camera = record.get("camera")
     if isinstance(camera, dict) and str(camera.get("move") or "").strip():
         scene["camera"] = dict(camera)
+    # A video of the user's own plays at this scene's cut (``media_clip``): before
+    # the scene, or after it. Kept on the scene so it moves with it.
+    media = record.get("media")
+    if isinstance(media, Mapping) and str(media.get("file") or "").strip():
+        scene["media"] = {
+            "file": str(media.get("file")).strip(),
+            "at": "after" if str(media.get("at") or "") == "after" else "before",
+        }
     # Marked to become a video scene the next time the batch runs: "image"
     # animates this scene's picture, "text" draws a clip from its prompt.
     animate = str(record.get("animate") or "").strip()

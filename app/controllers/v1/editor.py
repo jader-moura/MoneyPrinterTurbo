@@ -53,6 +53,8 @@ from app.models.schema import (
     LinePauseRequest,
     SceneMapRequest,
     SceneCameraRequest,
+    SceneMediaRequest,
+    MediaPlaceRequest,
     NarrationRetakeRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
@@ -101,6 +103,7 @@ from app.services import scene_editor, scene_manifest, scene_regen_queue
 from app.services import scene_video
 from app.services import signin, upkeep
 from app.services import sound_effects
+from app.services import media_clip
 from app.services import state as sm
 from app.services import task as tm
 from app.utils import utils
@@ -2332,6 +2335,104 @@ def set_scene_camera(
     _handle(
         task_id, request_id,
         lambda: scene_editor.set_camera(task_id, index, body.model_dump()))
+    return utils.get_response(200, _scene_payload(task_id, index))
+
+
+@router.get("/tasks/{task_id}/media", summary="The media clips of a video")
+def list_media_clips(request: Request, task_id: str = Path(..., description="Task ID")):
+    """Videos of the user's own that play between the scenes with their own
+    sound, with how long each is."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, {"media": media_clip.listed(task_id)})
+
+
+@router.post(
+    "/tasks/{task_id}/media",
+    summary="Upload a video and put it on the timeline as a clip of its own",
+)
+def upload_media_clip(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    slot: int = Form(0, ge=0, description="How many scenes play before it"),
+    file: UploadFile = File(...),
+):
+    """The video is kept in the task's folder and played, with its own
+    picture and sound, at that cut of the finished video; the narration and
+    the music wait for it. The video gets longer by the clip's length."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    kept = {}
+
+    def place():
+        kept["file"] = media_clip.keep_upload(task_id, file.filename or "", file.file)
+        return media_clip.place(task_id, kept["file"], slot)
+
+    _handle(task_id, request_id, place)
+    return utils.get_response(
+        200, {"file": kept["file"], "media": media_clip.listed(task_id)})
+
+
+@router.post(
+    "/tasks/{task_id}/media/place",
+    response_model=SceneListResponse,
+    summary="Move a media clip to another cut of the timeline",
+)
+def place_media_clip(
+    request: Request,
+    body: MediaPlaceRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+
+    def place():
+        if (body.file or "").strip():
+            # Only a video the task already keeps: a path would be copied in.
+            media_clip.path_of(task_id, body.file)
+        return media_clip.place(task_id, body.file, body.slot, body.source)
+
+    _handle(task_id, request_id, place)
+    return utils.get_response(200, scene_editor.describe(task_id, _endpoint()))
+
+
+@router.get("/tasks/{task_id}/media/{name}", summary="Play one media clip")
+def stream_media_clip(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    name: str = Path(..., description="File name"),
+):
+    request_id = base.get_task_id(request)
+    try:
+        return FileResponse(media_clip.path_of(task_id, name))
+    except media_clip.MediaClipError as exc:
+        raise HttpException(
+            task_id="", status_code=404, message=f"{request_id}: {exc}"
+        ) from exc
+
+
+@router.put(
+    "/tasks/{task_id}/scenes/{index}/media",
+    response_model=SceneResponse,
+    summary="Take the media clip kept on a scene away, or change where it plays",
+)
+def set_scene_media(
+    request: Request,
+    body: SceneMediaRequest,
+    task_id: str = Path(..., description="Task ID"),
+    index: int = Path(..., ge=0, description="Scene index"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+
+    def place():
+        if not (body.file or "").strip():
+            return media_clip.put(task_id, index, None)
+        # Only a video the task already keeps: a path would be copied in.
+        media_clip.path_of(task_id, body.file)
+        return media_clip.put(task_id, index, {"file": body.file, "at": body.at})
+
+    _handle(task_id, request_id, place)
     return utils.get_response(200, _scene_payload(task_id, index))
 
 

@@ -275,6 +275,7 @@ def redirect(task_id: str, text: str) -> str:
     task_artifacts.write_script_data(task_id, payload)
     mapped = _place_maps(task_id, plan, directed)
     mapped.extend(_place_cameras(task_id, plan, directed))
+    mapped.extend(_place_media(task_id, plan, directed))
 
     # 报告里讲画面的那几行（几段照着照片画、哪几段太长）对一条做完的片子没用。
     said = scene_plan.report({"scenes": directed}).splitlines()
@@ -357,6 +358,40 @@ def _place_maps(task_id: str, before: list, directed: list) -> list:
                 f"scene {number} no longer has a map in the file; its picture was "
                 "left as it is - put the earlier picture back from the scene's "
                 "history in the editor")
+    return said
+
+
+def _place_media(task_id: str, before: list, directed: list) -> list:
+    """The media clips of a direction file, put on the scenes that say those
+    lines, as the camera moves are; one the file no longer has is taken off."""
+    from app.services import media_clip
+
+    said = []
+    scenes = scene_manifest.load(task_id).get("scenes") or []
+    shown = [" ".join(str(scene.get("narration") or "").lower().split()) for scene in scenes]
+    cursor = 0
+    for number, (old, new) in enumerate(zip(before, directed), start=1):
+        key = " ".join(str(new.get("narration") or "").lower().split())
+        at = next((n for n in range(cursor, len(shown)) if key and shown[n] == key), None)
+        if at is not None:
+            cursor = at + 1
+        wanted = (new.get("direction") or {}).get("media")
+        had = (old.get("direction") or {}).get("media")
+        if not wanted and not had:
+            continue
+        if at is None:
+            if wanted:
+                said.append(
+                    f"scene {number}: its narration is not on the timeline any more, "
+                    "so the media clip was not put on")
+            continue
+        try:
+            media_clip.put(task_id, at, wanted)
+            said.append(
+                f"the clip {os.path.basename(wanted['file'])} now plays {wanted['at']} scene {number}"
+                if wanted else f"no media clip plays at scene {number} any more")
+        except Exception as exc:
+            said.append(f"scene {number}: the media clip could not be set ({exc})")
     return said
 
 

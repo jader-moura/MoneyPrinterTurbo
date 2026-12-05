@@ -83,7 +83,7 @@ function decorateMusicBar(bar) {
   shape.appendChild(line);
   bar.appendChild(shape);
   const drawShape = (volume, fadeIn, fadeOut) => {
-    const wide = Math.max(1, total * px);
+    const wide = Math.max(1, timelineWidth());
     const y = topOf(volume);
     shape.setAttribute("viewBox", `0 0 ${wide} 100`);
     line.setAttribute("points",

@@ -361,7 +361,7 @@ class TestThePage:
         assert "if (state.dirItem) { drawDirectionItemPanel(state.dirItem); return; }" in EDITOR
 
     def test_delete_takes_the_open_piece_before_the_selected_scene(self):
-        assert "if (!deleteSelectedDirection()) deleteSelected();" in EDITOR
+        assert "if (!deleteSelectedDirection() && !deleteSelectedMedia()) deleteSelected();" in EDITOR
         chosen = _function("deleteSelectedDirection")
         assert "deleteDirectionItem(state.dirItem.id)" in chosen
         assert "deleteCard(state.card)" in chosen

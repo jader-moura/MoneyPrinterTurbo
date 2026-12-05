@@ -1249,7 +1249,9 @@ function draw() {
 }
 
 function drawRuler() {
-  const total = Math.max(projectTotal(), 1);
+  // The ruler is the finished video's time: media clips make it longer than
+  // the narration's (editor-media.js).
+  const total = Math.max(projectTotal() + mediaSeconds(), 1);
   // 轨道比可视区窄时也撑满，否则刻度后面会露出一条空背景。
   const width = Math.max(total * state.pxPerSecond, ui.scroll.clientWidth);
   for (const node of [ui.ruler, ui.videoTrack, ui.audioTrack]) {
@@ -1281,7 +1283,7 @@ function drawClips() {
       + (index === state.selected ? " selected" : "")
       + (scene.locked ? " locked" : "")
       + (waiting ? " pending-draw" : scene.exists ? "" : " missing");
-    clip.style.left = offsets[index] * state.pxPerSecond + "px";
+    clip.style.left = tx(offsets[index]) + "px";
     clip.style.width = Math.max(14, span * state.pxPerSecond - 2) + "px";
     clip.dataset.index = String(index);
 
@@ -1343,6 +1345,8 @@ function drawClips() {
   });
 
   drawGap(offsets);
+  // The media clips between the scenes (editor-media.js).
+  drawMediaClips();
   drawAddTile(offsets);
   // The clips were rebuilt: mark again the ones chosen together.
   markPicked();
@@ -1361,8 +1365,8 @@ function drawGap(offsets) {
 
   const gap = document.createElement("div");
   gap.className = "gap-block";
-  gap.style.left = covered * state.pxPerSecond + "px";
-  gap.style.width = (narration - covered) * state.pxPerSecond + "px";
+  gap.style.left = tx(covered) + "px";
+  gap.style.width = tw(covered, narration) + "px";
   gap.textContent = `no picture · ${(narration - covered).toFixed(1)}s`;
   gap.title = "The narration keeps going here but there are no pictures left. "
     + "Add scenes with +, or use Fit to narration to hold the existing ones longer.";
@@ -1379,7 +1383,11 @@ function drawAddTile(offsets) {
     : 0;
   const tile = document.createElement("div");
   tile.className = "clip add" + (state.adding ? " selected" : "");
-  tile.style.left = end * state.pxPerSecond + 2 + "px";
+  // After the last picture, and after a media clip that closes the video.
+  const endX = Math.max(tx(end, true), ...mediaClips()
+    .filter((clip) => clip.time >= end - 1e-6)
+    .map((clip) => (clip.start + clip.seconds) * state.pxPerSecond));
+  tile.style.left = endX + 2 + "px";
   tile.style.width = "44px";
   tile.title = "Generate an extra picture and add it here";
   tile.textContent = "+";
@@ -1391,7 +1399,7 @@ function drawAddTile(offsets) {
   });
   ui.videoTrack.appendChild(tile);
   // 轨道要留得下这个加号，否则它会被裁在滚动区外面。
-  const needed = (end * state.pxPerSecond) + 60;
+  const needed = endX + 60;
   if (needed > parseFloat(ui.videoTrack.style.width || "0")) {
     for (const node of [ui.ruler, ui.videoTrack, ui.audioTrack]) {
       node.style.width = needed + "px";
@@ -3085,6 +3093,8 @@ function drawEditBar() {
   ui.deleteScene.disabled = !ready || !picked || state.scenes.length < 2;
   ui.pace.disabled = !ready || !state.scenes.length;
   ui.addDirection.disabled = !ready;
+  const addMediaButton = document.getElementById("add-media");
+  if (addMediaButton) addMediaButton.disabled = !ready;
 }
 
 async function syncHistory() {
@@ -3193,6 +3203,7 @@ initDirectionEditing();
 initSnapping();
 initSelecting();
 initCamera();
+initMedia();
 initFx();
 initWaves();
 
@@ -3227,7 +3238,7 @@ document.addEventListener("keydown", (event) => {
   } else if (key === "s") splitAtPlayhead();
   else if (key === "Delete" || key === "Backspace") {
     // A piece of the direction that is open in the panel goes first.
-    if (!deleteSelectedDirection()) deleteSelected();
+    if (!deleteSelectedDirection() && !deleteSelectedMedia()) deleteSelected();
   }
   // 一下 0.1 秒，按住 Shift 一下 1 秒。
   else if (key === "ArrowLeft") scrubTo(state.playhead - (event.shiftKey ? 1 : 0.1));
@@ -4582,7 +4593,7 @@ function drawVoice() {
     const bar = document.createElement("div");
     bar.className = "voice-bar";
     bar.style.left = "0px";
-    bar.style.width = Math.max(14, narration * state.pxPerSecond - 2) + "px";
+    bar.style.width = Math.max(14, tw(0, narration) - 2) + "px";
     bar.textContent = `narration · ${narration.toFixed(1)}s`;
     bar.title = "No subtitle file for this task, so the narration cannot be "
       + "split into lines here.";
@@ -4595,10 +4606,8 @@ function drawVoice() {
     bar.className = "voice-bar line";
     bar.dataset.line = index;
     bar.classList.toggle("selected", index === state.line);
-    bar.style.left = segment.start * state.pxPerSecond + "px";
-    bar.style.width = Math.max(
-      3, (segment.end - segment.start) * state.pxPerSecond - 2
-    ) + "px";
+    bar.style.left = tx(segment.start) + "px";
+    bar.style.width = Math.max(3, tw(segment.start, segment.end) - 2) + "px";
     bar.textContent = segment.text;
     bar.title = `${index + 1}. ${segment.text}\n`
       + `${segment.start.toFixed(2)}s – ${segment.end.toFixed(2)}s `
@@ -5505,6 +5514,9 @@ function drawInspector() {
   if (line) { drawLinePanel(line); return; }
 
   const scene = state.scenes[state.selected];
+  // A media clip chosen on the timeline (editor-media.js).
+  if (!scene && drawMediaPanel()) return;
+  if (scene) media.picked = null;
   if (!scene) {
     ui.inspTitle.textContent = "Nothing selected";
     return;
@@ -6118,6 +6130,8 @@ function startDrag(event) {
   if (pickClip(event, index)) return;
   state.selected = index;
   state.adding = false;
+  media.picked = null;
+  markMedia();
   // Clicking a picture takes the panel back from a narration line or a card.
   state.line = -1;
   state.card = null;
@@ -6140,7 +6154,7 @@ function startDrag(event) {
   const onMove = (move) => {
     if (Math.abs(move.clientX - startX) > 3) moved = true;
     const rect = ui.videoTrack.getBoundingClientRect();
-    const at = (move.clientX - rect.left) / state.pxPerSecond;
+    const at = timeAtX(move.clientX - rect.left);
     const offsets = sceneOffsets();
     // 落点取"指针越过了哪些片段的中点"，这比按边界判断更贴手感。
     target = state.scenes.length - 1;
@@ -6148,7 +6162,7 @@ function startDrag(event) {
       const middle = offsets[i] + screenDuration(state.scenes[i]) / 2;
       if (at < middle) { target = i; break; }
     }
-    marker.style.left = (offsets[target] || 0) * state.pxPerSecond + "px";
+    marker.style.left = tx(offsets[target] || 0) + "px";
   };
 
   const onUp = () => {
@@ -6373,8 +6387,10 @@ function seekWithin(scene, offset) {
 
 function movePlayhead() {
   // 轨道名在滚动区外面，所以这里不再需要那个 70px 偏移。
-  ui.playhead.style.left = state.playhead * state.pxPerSecond + "px";
-  ui.clock.textContent = `${fmt(state.playhead)} / ${fmt(projectTotal())}`;
+  // Where it is drawn, and the finished video's time: media clips move both
+  // (editor-media.js).
+  ui.playhead.style.left = playheadX() + "px";
+  ui.clock.textContent = finalClock();
   // 字幕跟着播放头走：播放时每帧都会走到这里，拖动时也一样。
   drawSubtitle();
   drawDirection();
@@ -6388,6 +6404,7 @@ function movePlayhead() {
 function tick() {
   if (!state.playing) return;
   const now = performance.now();
+  const was = state.playhead;
   // 旁白是成片的时间基准，所以有配音时以它为准；没有就用画面自己走。
   if (ui.narration.src && !ui.narration.paused) {
     state.playhead = ui.narration.currentTime;
@@ -6407,6 +6424,9 @@ function tick() {
     void offset;
   }
   state.tickAt = now;
+  // A media clip plays at the cut just passed: it takes over the preview, and
+  // plays the video on when it is done (editor-media.js).
+  if (mediaDue(was, state.playhead)) return;
 
   // 走到画面和旁白里更长的那个才算放完。只按画面长度收尾的话，画面比
   // 旁白短时后面那段旁白永远听不到。
@@ -6470,6 +6490,8 @@ function nextRate() {
 
 function play() {
   if (!state.scenes.length) return;
+  // Playing on while a media clip is up skips it.
+  closeMediaPlayer();
   state.playing = true;
   ui.play.textContent = "Pause";
   applyRate();
@@ -6532,7 +6554,7 @@ ui.zoom.addEventListener("input", () => {
  * 以它为中心；靠近开头或结尾时浏览器自己把滚动量收在边界上。
  */
 function centerOnPlayhead() {
-  const at = state.playhead * state.pxPerSecond;
+  const at = playheadX();
   ui.scroll.scrollLeft = Math.max(0, at - ui.scroll.clientWidth / 2);
 }
 
@@ -6559,7 +6581,7 @@ function followPlayhead(force = false) {
   if (!force && now < follow.holdUntil) { follow.lag = 0; return; }
   const elapsed = Math.min(0.1, (now - (follow.at || now)) / 1000);
   follow.at = now;
-  const at = state.playhead * state.pxPerSecond;
+  const at = playheadX();
   const left = view.scrollLeft;
   // 红线在正中时时间线该在的位置。
   const target = Math.max(0, at - width / 2);
@@ -6602,6 +6624,7 @@ ui.scroll.addEventListener("scroll", () => {
  * 段，而不是从头开始的另一段。
  */
 function scrubTo(seconds) {
+  closeMediaPlayer();
   state.playhead = Math.max(0, Math.min(projectTotal(), seconds));
   if (ui.narration.src) {
     try { ui.narration.currentTime = state.playhead; } catch { /* 元数据未就绪 */ }
@@ -6626,7 +6649,7 @@ function scrubTo(seconds) {
 for (const track of [ui.ruler, ui.audioTrack]) {
   track.addEventListener("pointerdown", (event) => {
     const rect = track.getBoundingClientRect();
-    const secondsAt = (clientX) => (clientX - rect.left) / state.pxPerSecond;
+    const secondsAt = (clientX) => timeAtX(clientX - rect.left);
     scrubTo(snapScrub(secondsAt(event.clientX), event));
 
     // 指针捕获：拖出轨道范围（往上拖到素材区、往下拖出窗口）也继续跟手，
@@ -7374,7 +7397,7 @@ function drawDirectionTrack() {
     note.className = "dir-note" + (found.state === "off" ? " warn" : "");
     note.textContent = found.note || DIRECTION_HINT;
     note.title = note.textContent;
-    note.style.width = Math.max(14, total * px - 2) + "px";
+    note.style.width = Math.max(14, timelineWidth() - 2) + "px";
     lane.appendChild(note);
     ui.directionCell.textContent = "Direction";
     return;
@@ -7392,8 +7415,8 @@ function drawDirectionTrack() {
       mark.addEventListener("click", chosen);
       mark.title = "Click to change this card";
     }
-    mark.style.left = start * px + "px";
-    mark.style.width = Math.max(6, (end - start) * px) + "px";
+    mark.style.left = tx(start) + "px";
+    mark.style.width = Math.max(6, tw(start, end)) + "px";
     mark.textContent = label;
     mark.title = `${tip} · ${fmt(start)}–${fmt(end)}`
       + (chosen ? "\nClick to change this card" : "");
@@ -7404,15 +7427,15 @@ function drawDirectionTrack() {
   for (const line of ready.timelines || []) {
     const run = document.createElement("div");
     run.className = "dir-run";
-    run.style.left = line.start * px + "px";
-    run.style.width = Math.max(6, (line.end - line.start) * px) + "px";
+    run.style.left = tx(line.start) + "px";
+    run.style.width = Math.max(6, tw(line.start, line.end)) + "px";
     run.title = `Timeline ${line.first || ""}${line.last ? "–" + line.last : ""}`
       + ` · ${fmt(line.start)}–${fmt(line.end)}`;
     lane.appendChild(run);
     for (const event of line.events || []) {
       const date = document.createElement("div");
       date.className = "dir-run-date";
-      date.style.left = event.at * px + "px";
+      date.style.left = tx(event.at) + "px";
       date.title = `Timeline: ${event.date}${event.label ? " — " + event.label : ""}`
         + ` · ${fmt(event.at)}`;
       date.addEventListener("click", () => scrubTo(event.at + 1));
@@ -7451,7 +7474,7 @@ function drawDirectionTrack() {
   for (const at of (!byHand && ready.hits) || []) {
     const hit = document.createElement("div");
     hit.className = "dir-hit";
-    hit.style.left = at * px + "px";
+    hit.style.left = tx(at) + "px";
     hit.title = `Impact · ${fmt(at)}`;
     hit.addEventListener("click", () => scrubTo(Math.max(0, at - 1)));
     lane.appendChild(hit);
@@ -7468,7 +7491,7 @@ function drawMusicTrack() {
   const music = state.music;
   const bar = document.createElement("div");
   bar.style.left = "0px";
-  bar.style.width = Math.max(14, total * state.pxPerSecond - 2) + "px";
+  bar.style.width = Math.max(14, timelineWidth() - 2) + "px";
 
   if (!music || (!music.track && !music.external)) {
     bar.className = "music-bar empty";
@@ -8742,15 +8765,23 @@ async function deleteVideoForGood() {
       catch { /* 放不掉就让服务端说 */ }
     }
   }
+  // 正在出的那一张图打断不了，服务端会等它出完再删；别让人以为卡住了。
+  const slow = setTimeout(() => {
+    ui.deleteNote.textContent = "Deleting… a picture of this video is being "
+      + "drawn right now and cannot be interrupted, so this waits for it "
+      + "(about a minute). The ones that were waiting are cancelled.";
+  }, 2500);
   try {
     await call("DELETE", `/library/${encodeURIComponent(id)}`);
   } catch (error) {
+    clearTimeout(slow);
     deleting.busy = false;
     ui.deleteConfirm.disabled = false;
     ui.deleteNote.className = "hint warn";
     ui.deleteNote.textContent = String(error.message || error);
     return;
   }
+  clearTimeout(slow);
   deleting.busy = false;
   ui.deleteModal.hidden = true;
   deleting.id = "";

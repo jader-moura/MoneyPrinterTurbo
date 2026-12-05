@@ -87,11 +87,15 @@ function drawWave(track, wave, colour, until, repeats) {
   const peaks = wave.data.peaks;
   const perSecond = wave.data.per_second || 40;
   const room = height - 8;
-  const end = Math.min(width, until * px - left);
+  // Media clips move what is after them along, and the sound waits while one
+  // plays: nothing is drawn under it (editor-media.js).
+  const clips = mediaClips();
+  const end = Math.min(width, tx(until, true, clips) - left);
   for (let x = 0; x < end; x += 1) {
+    if (clips.length && insideMedia(left + x + 0.5, clips)) continue;
     // The loudest moment among the ones this pixel stands for.
-    const from = Math.floor(((left + x) / px) * perSecond);
-    const to = Math.max(from + 1, Math.floor(((left + x + 1) / px) * perSecond));
+    const from = Math.floor(timeAtX(left + x, clips) * perSecond);
+    const to = Math.max(from + 1, Math.floor(timeAtX(left + x + 1, clips) * perSecond));
     let loud = 0;
     for (let at = from; at < to; at += 1) {
       const index = repeats ? at % wave.data.peaks.length : at;

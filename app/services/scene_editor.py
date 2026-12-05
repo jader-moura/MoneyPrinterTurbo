@@ -1761,6 +1761,25 @@ def update_scene(
         return scene
 
 
+def _keep_media(scenes: list[dict], gone: set) -> None:
+    """A media clip between two scenes (``media_clip``) is only *kept* on one of
+    them. When that scene is about to be deleted, the clip stays at its cut:
+    it is handed to the scene left on the other side of it."""
+    for at in sorted(gone):
+        one = scenes[at].get("media")
+        if not one:
+            continue
+        later = next((n for n in range(at + 1, len(scenes)) if n not in gone), None)
+        earlier = next((n for n in range(at - 1, -1, -1) if n not in gone), None)
+        choices = [(later, "before"), (earlier, "after")]
+        if one.get("at") == "after":
+            choices.reverse()
+        for target, where in choices:
+            if target is not None and not scenes[target].get("media"):
+                scenes[target]["media"] = {"file": one.get("file"), "at": where}
+                break
+
+
 def delete_scene(task_id: str, index: Any) -> list[dict]:
     """删除一个场景。素材文件留在磁盘上，不删。
 
@@ -1773,6 +1792,7 @@ def delete_scene(task_id: str, index: Any) -> list[dict]:
         position = _scene_at(scenes, index)
         if len(scenes) == 1:
             raise SceneError("a video needs at least one scene")
+        _keep_media(scenes, {position})
         removed = scenes.pop(position)
         logger.info(
             f"removed scene {position} from task {task_id}: {removed.get('material')}"
@@ -1836,6 +1856,11 @@ def split_scene(task_id: str, index: Any, at: Any) -> list[dict]:
         second["narration"] = ""
         second.pop("narration_edited", None)
         second.pop("history", None)
+        # A media clip is at one cut: before the first half, or after the second.
+        clip = second.pop("media", None)
+        if clip and clip.get("at") == "after":
+            scene.pop("media", None)
+            second["media"] = clip
         scene["trim_start"] = round(start, 3)
         scene["duration"] = round(cut, 3)
         scenes.insert(position + 1, second)
@@ -1855,6 +1880,7 @@ def duplicate_scene(task_id: str, index: Any) -> list[dict]:
         copy["narration"] = ""
         copy.pop("narration_edited", None)
         copy.pop("history", None)
+        copy.pop("media", None)
         scenes.insert(position + 1, copy)
         with edit_history.labelled("Duplicate scene"):
             scene_manifest.save_scenes(task_id, scenes)
@@ -1885,6 +1911,7 @@ def delete_scenes(task_id: str, ids: Sequence[Any]) -> list[dict]:
         gone = set(_positions_of(scenes, ids))
         if len(gone) >= len(scenes):
             raise SceneError("a video needs at least one scene")
+        _keep_media(scenes, gone)
         kept = [scene for at, scene in enumerate(scenes) if at not in gone]
         logger.info(f"removed {len(gone)} scenes from task {task_id}")
         with edit_history.labelled(
@@ -1914,6 +1941,7 @@ def copy_scenes(task_id: str, ids: Sequence[Any], after: Any = None) -> list[dic
             copy["narration"] = ""
             copy.pop("narration_edited", None)
             copy.pop("history", None)
+            copy.pop("media", None)
             copies.append(copy)
         scenes[at + 1:at + 1] = copies
         with edit_history.labelled(
@@ -4048,6 +4076,11 @@ def prepare_render(task_id: str) -> VideoParams:
     # 素材文件在审片期间可能被外部删除。这里先全部解析一遍，让错误停在
     # 提交之前，而不是在后台渲染到一半才失败。
     scene_manifest.materials_for_render(task_id)
+    # And every media clip is still in the task's folder. Here, not at the
+    # top: ``media_clip`` imports this module.
+    from app.services import media_clip
+
+    media_clip.check_for_render(task_id)
 
     # 只有真的拖过时间线才生成剪辑表。一次都没拖过时清掉它，任务就回到
     # 原来的自动切片逻辑——默认出片结果因此一个字节都不会变。
