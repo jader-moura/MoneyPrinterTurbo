@@ -89,12 +89,59 @@ class TestDeletingForGood:
         assert (task_root / task_id).is_dir()
 
     def test_a_video_with_pictures_still_being_drawn_is_refused(self, task_root):
+        """The one picture being drawn right now cannot be interrupted. When
+        it outlasts the wait, the video stays."""
         task_id, _ = _reviewed_task(task_root)
-        with patch.object(scene_regen_queue, "snapshot",
-                          return_value={"busy": True}):
-            with pytest.raises(scene_editor.SceneBusyError, match="being drawn"):
-                scene_editor.delete_video(task_id)
+        scene_regen_queue._reset_for_tests()
+        scene_regen_queue._RUNNING = scene_regen_queue._Job(task_id, 0, "a", None, "a")
+        try:
+            with patch.object(scene_regen_queue, "ABANDON_WAIT_SECONDS", 0.0):
+                with pytest.raises(scene_editor.SceneBusyError, match="being drawn"):
+                    scene_editor.delete_video(task_id)
+        finally:
+            scene_regen_queue._reset_for_tests()
         assert (task_root / task_id).is_dir()
+
+    def test_pictures_waiting_to_be_drawn_are_cancelled_not_in_the_way(self, task_root):
+        """Nobody wants the pictures of a video they are deleting. A new video
+        queues one per scene, and each used to have to be cancelled by hand
+        (or waited for) before the video could go."""
+        task_id, _ = _reviewed_task(task_root)
+        scene_regen_queue._reset_for_tests()
+        other = scene_regen_queue._Job("another-video", 0, "x", None, "x")
+        scene_regen_queue._QUEUE.extend([
+            scene_regen_queue._Job(task_id, 0, "a", None, "a"),
+            other,
+            scene_regen_queue._Job(task_id, 1, "b", None, "b"),
+        ])
+        try:
+            scene_editor.delete_video(task_id)
+            assert scene_regen_queue._QUEUE == [other]
+            assert not [job for job in scene_regen_queue._HISTORY
+                        if job.task_id == task_id]
+        finally:
+            scene_regen_queue._reset_for_tests()
+        assert not (task_root / task_id).exists()
+
+    def test_deleting_waits_for_the_picture_being_drawn(self, task_root):
+        import threading
+
+        task_id, _ = _reviewed_task(task_root)
+        scene_regen_queue._reset_for_tests()
+        scene_regen_queue._RUNNING = scene_regen_queue._Job(task_id, 0, "a", None, "a")
+
+        def finish():
+            with scene_regen_queue._LOCK:
+                scene_regen_queue._RUNNING = None
+
+        timer = threading.Timer(0.4, finish)
+        timer.start()
+        try:
+            scene_editor.delete_video(task_id)
+        finally:
+            timer.join()
+            scene_regen_queue._reset_for_tests()
+        assert not (task_root / task_id).exists()
 
     def test_a_file_in_use_means_nothing_is_deleted(self, task_root):
         """Windows 上被占着的文件删不掉。删到一半停下会留下一条打不开的
@@ -127,9 +174,13 @@ class TestOverHttp:
 
     def test_a_busy_video_is_a_409(self, client, task_root):
         task_id, _ = _reviewed_task(task_root)
-        with patch.object(scene_regen_queue, "snapshot",
-                          return_value={"busy": True}):
-            response = client.delete(f"/api/v1/library/{task_id}")
+        scene_regen_queue._reset_for_tests()
+        scene_regen_queue._RUNNING = scene_regen_queue._Job(task_id, 0, "a", None, "a")
+        try:
+            with patch.object(scene_regen_queue, "ABANDON_WAIT_SECONDS", 0.0):
+                response = client.delete(f"/api/v1/library/{task_id}")
+        finally:
+            scene_regen_queue._reset_for_tests()
         assert response.status_code == 409
         assert (task_root / task_id).is_dir()
 

@@ -660,6 +660,50 @@ def cancel(job_id: str) -> dict:
     raise SceneError(f"no queued regeneration with id {wanted!r}")
 
 
+#: How long deleting a video waits for the one picture that is being drawn for
+#: it right now. A picture takes about a minute and cannot be interrupted.
+ABANDON_WAIT_SECONDS = 180.0
+
+
+def abandon(task_id: str, wait: Optional[float] = None) -> int:
+    """Takes a video out of the queue for good, because it is being deleted.
+
+    Returns how many waiting jobs were dropped. Nobody wants the pictures of
+    a video they are deleting, so asking them to cancel each one first (or to
+    wait for all of them) only stands in the way.
+
+    The one job that is running cannot be interrupted, and it writes into the
+    video's folder, so this waits for it; whatever it queues behind itself is
+    dropped too. Raises ``SceneBusyError`` when it is still running after
+    ``wait`` seconds; the waiting jobs stay dropped.
+    """
+    name = str(task_id or "").strip()
+    limit = ABANDON_WAIT_SECONDS if wait is None else wait
+    deadline = time.monotonic() + max(0.0, limit)
+    dropped = 0
+    while True:
+        with _LOCK:
+            mine = [job for job in _QUEUE if job.task_id == name]
+            for job in mine:
+                _QUEUE.remove(job)
+                job.state = CANCELLED
+                job.finished_at = time.time()
+                _remember(job)
+            dropped += len(mine)
+            running = _RUNNING is not None and _RUNNING.task_id == name
+        if not running:
+            if dropped:
+                logger.info(f"dropped {dropped} queued job(s) of deleted video {name}")
+            return dropped
+        if time.monotonic() >= deadline:
+            raise scene_editor.SceneBusyError(
+                "one picture of this video is being drawn right now and cannot "
+                "be interrupted; the ones that were waiting are cancelled. Try "
+                "again in a moment"
+            )
+        time.sleep(0.25)
+
+
 def dismiss(task_id: str = "") -> int:
     """把跑完的记录清掉，返回清掉了几条。排着的和正在跑的不动。"""
     with _LOCK:

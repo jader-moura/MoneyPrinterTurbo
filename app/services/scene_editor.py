@@ -2891,8 +2891,8 @@ def delete_video(task_id: str) -> dict:
     重启表就空了，于是"我的视频"里的每一条旧片子都删不掉（404）。这里和
     ``library`` 一样，以磁盘为准。
 
-    正在跑的不删：流水线和出图队列会接着往这个目录里写，删到一半的目录比
-    不删更糟。
+    正在跑的不删：流水线会接着往这个目录里写，删到一半的目录比不删更糟。
+    出图队列里排着的则直接撤掉（见 ``scene_regen_queue.abandon``）。
 
     先把整个目录改名挪走、再删。改名是一步到位的：有文件正被占用（Windows
     上浏览器还在播它）时改名整个失败，什么都没动，而不是删掉一半剩一半。
@@ -2922,11 +2922,9 @@ def delete_video(task_id: str) -> dict:
         )
     from app.services import scene_regen_queue
 
-    if scene_regen_queue.snapshot(name).get("busy"):
-        raise SceneBusyError(
-            "pictures of this video are still being drawn; wait for them to "
-            "finish (or cancel them) before deleting it"
-        )
+    # 要删的片子，它排着的图没人要了：直接撤掉，而不是让用户一张张去撤。
+    # 正在出的那一张打断不了，等它出完（等不到就 409）。
+    scene_regen_queue.abandon(name)
 
     files = 0
     size = 0
