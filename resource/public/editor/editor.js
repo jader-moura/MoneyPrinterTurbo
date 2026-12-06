@@ -7441,11 +7441,12 @@ function drawKidsTitle(found, title, at, unitPx) {
   ui.dirTagline.textContent = String(title.tagline || "");
   ui.dirTagline.hidden = !String(title.tagline || "").trim();
   ui.dirTagline.style.opacity = String(unit((at - title.start - 0.6) / 0.4));
-  const leaving = unit((title.end - at) / 0.4);
+  // On paper it does not fade away: the scene under it would show through.
+  const leaving = title.on_black ? 1 : unit((title.end - at) / 0.4);
   return {
     shown: since >= 0 ? leaving : 0,
     dim: title.on_black
-      ? unit((at - title.start) / 0.13) * unit((title.end - at) / 0.33)
+      ? unit((at - title.start) / 0.13)
       : 0.53 * unit((at - title.start) / 0.5) * unit((title.end - at) / 0.7),
   };
 }

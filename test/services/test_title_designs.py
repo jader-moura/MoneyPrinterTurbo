@@ -81,6 +81,16 @@ class TestTheKidsDesign:
         assert f"\\1c&H{paper}&" in _built("kids", on_black=True)
         assert f"\\1c&H{paper}&" not in _built("kids", on_black=False)
 
+    def test_on_paper_nothing_fades_away_so_the_scene_under_it_is_not_seen(self):
+        def title_lines(on_black):
+            return [line for line in _built("kids", on_black=on_black).splitlines()
+                    if line.startswith("Dialogue:") and ",0:00:04.00," in line]
+        on_paper = title_lines(True)
+        assert len(on_paper) == 8  # the paper, the letters, five dots, the tagline
+        assert all("\\fad(" in line and ",0)" in line.split("\\fad(")[1][:8]
+                   for line in on_paper)
+        assert any("\\fad(0,400)" in line for line in title_lines(False))
+
     def test_it_has_a_round_face_that_is_not_squeezed(self, tmp_path, monkeypatch):
         fonts = tmp_path / "Fonts"
         fonts.mkdir()

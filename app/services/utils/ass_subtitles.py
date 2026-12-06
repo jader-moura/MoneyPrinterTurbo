@@ -876,7 +876,11 @@ def kids_title_size(lines: Sequence[str], width: float, scale: float) -> float:
 def _kids_title(sheet: _Sheet, title: Optional[Title]) -> None:
     """The title in orange letters with a white edge, each coming up after
     the one before, over a row of coloured dots and the tagline. "On black" is
-    on paper here: a warm cream instead of the black."""
+    on paper here: a warm cream instead of the black.
+
+    On paper nothing fades away at the end: the paper hides the picture, and
+    a fade would let the last frames of the scene under it show through. It
+    stays whole to its last frame and the next scene cuts in."""
     if title is None:
         return
     lines = [line for line in kids_title_lines(title.text) if line]
@@ -887,9 +891,10 @@ def _kids_title(sheet: _Sheet, title: Optional[Title]) -> None:
     ink = _bgr(KIDS_INK)
     size = kids_title_size(lines, width, scale)
     centre, middle = width / 2, height * 0.46
+    leave = 0 if title.on_black else 400
     if title.on_black:
         _line(sheet, title.start, title.end,
-              f"{{\\an7\\pos(0,0)\\fad(130,330)\\1c&H{_bgr(KIDS_PAPER)}&\\p1}}"
+              f"{{\\an7\\pos(0,0)\\fad(130,0)\\1c&H{_bgr(KIDS_PAPER)}&\\p1}}"
               f"{_box(0, 0, width, height)}{{\\p0}}", 5, "Kids")
     else:
         _line(sheet, title.start, title.end,
@@ -914,7 +919,7 @@ def _kids_title(sheet: _Sheet, title: Optional[Title]) -> None:
         rows.append(row)
     words_from = title.start + 0.15
     _line(sheet, words_from, title.end,
-          f"{{\\an5\\pos({centre:.0f},{middle:.0f})\\fad(0,400)\\fs{size:.0f}"
+          f"{{\\an5\\pos({centre:.0f},{middle:.0f})\\fad(0,{leave})\\fs{size:.0f}"
           f"\\3c&HFFFFFF&\\4c&H{ink}&\\4a&H90&\\bord{size * 0.05:.1f}\\shad{size * 0.03:.1f}}}"
           + "\\N".join(rows), 7, "Kids")
     under = middle + len(lines) * size * 0.59 + 44 * scale
@@ -922,7 +927,7 @@ def _kids_title(sheet: _Sheet, title: Optional[Title]) -> None:
     for at in range(5):
         x = centre + (at - 2) * 44 * scale
         _line(sheet, words_from + 0.3, title.end,
-              f"{{\\an5\\pos({x:.0f},{under:.0f})\\fad(0,400){_kids_pop(at * 70)}"
+              f"{{\\an5\\pos({x:.0f},{under:.0f})\\fad(0,{leave}){_kids_pop(at * 70)}"
               f"\\1c&H{_bgr(KIDS_COLOURS[(at + 1) % len(KIDS_COLOURS)])}&\\p1}}"
               f"{_dot(radius)}{{\\p0}}", 7, "Kids")
     tagline = _clean(title.tagline)
@@ -930,7 +935,7 @@ def _kids_title(sheet: _Sheet, title: Optional[Title]) -> None:
         colour = (f"\\1c&H{ink}&" if title.on_black
                   else f"\\1c&HFFFFFF&\\3c&H{ink}&\\bord{4 * scale:.1f}")
         _line(sheet, title.start + 0.6, title.end,
-              f"{{\\an5\\pos({centre:.0f},{under + 64 * scale:.0f})\\fad(400,400)"
+              f"{{\\an5\\pos({centre:.0f},{under + 64 * scale:.0f})\\fad(400,{leave})"
               f"\\fs{50 * scale:.0f}{colour}}}{tagline}", 7, "Kids")
 
 
