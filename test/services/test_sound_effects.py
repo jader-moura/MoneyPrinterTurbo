@@ -200,6 +200,45 @@ class TestOnTheTimeline:
             pytest.approx(9.0, abs=0.002), pytest.approx(7.0, abs=0.002))
         assert effect["level"] == -3.0
 
+    def test_it_can_be_cut_shorter_and_let_out_again(self, task_root):
+        task_id = _task(task_root, directions=None)
+        found = direction_items.add(task_id, "effect", 9.0, sound="riser_short")
+        (item,) = _items(found, "effect")
+        assert item["heard"] == 2.0 and "length" not in item
+
+        found = direction_items.change(task_id, item["id"], length=0.8)
+        (item,) = _items(found, "effect")
+        assert (item["length"], item["heard"], item["seconds"]) == (0.8, 0.8, 2.0)
+        assert found["effects"][0]["heard"] == 0.8
+        # Its level changed: the cut is kept.
+        found = direction_items.change(
+            task_id, item["id"], sound="riser_short", level=-2)
+        assert _items(found, "effect")[0]["heard"] == 0.8
+        # Its whole length, or 0, is no cut.
+        found = direction_items.change(task_id, item["id"], length=5)
+        assert "length" not in _items(found, "effect")[0]
+        direction_items.change(task_id, item["id"], length=0.8)
+        found = direction_items.change(task_id, item["id"], length=0)
+        assert _items(found, "effect")[0]["heard"] == 2.0
+
+    def test_another_sound_starts_whole_and_a_cut_has_a_shortest(self, task_root):
+        task_id = _task(task_root, directions=None)
+        found = direction_items.add(task_id, "effect", 9.0, sound="riser_short")
+        (item,) = _items(found, "effect")
+        found = direction_items.change(task_id, item["id"], length=0.01)
+        assert _items(found, "effect")[0]["length"] == finishing.EFFECT_SHORTEST
+        found = direction_items.change(task_id, item["id"], sound="whoosh")
+        assert "length" not in _items(found, "effect")[0]
+        with pytest.raises(direction_items.DirectionError, match="under 0"):
+            direction_items.change(task_id, item["id"], length=-1)
+
+    def test_the_render_stops_a_cut_one_on_a_fade(self):
+        graph = finishing.mix_graph(
+            duration=30.0, voice_gain=0.0, music_gain=None,
+            effects=[(1, [6.0, 9.0], [0.0, 0.0], [0.8, 0.0])])
+        assert "[raw1x0]atrim=duration=0.800,afade=t=out:st=0.720:d=0.080,adelay=6000" in graph
+        assert "[raw1x1]adelay=9000" in graph
+
     def test_the_render_starts_it_early_and_at_its_level(self, task_root):
         task_id = _task(task_root, directions=None)
         direction_items.add(task_id, "effect", 9.0, sound="riser_short", level=-3)

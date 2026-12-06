@@ -416,7 +416,7 @@ def mix_graph(
     music_fade_in: float = 0.0,
     music_fade_out: float = 3.0,
     hit_gains: Sequence[float] = (),
-    effects: Sequence[Tuple[int, Sequence[float], Sequence[float]]] = (),
+    effects: Sequence[tuple] = (),
 ) -> str:
     """混音那张滤镜图。输入 0 是旁白，1 是配乐（有的话），后面是转场音效。
 
@@ -496,14 +496,16 @@ def mix_graph(
             f"{louder}atrim=duration={duration:.3f}[amb{input_index}]"
         )
         layers.append(f"[amb{input_index}]")
-    placed = [(index, times, max(0.0, cut_volume), ()) for index, times in cut_sounds]
+    placed = [(index, times, max(0.0, cut_volume), (), ()) for index, times in cut_sounds]
     if hits and hits[1]:
-        placed.append((hits[0], hits[1], 1.0, tuple(hit_gains)))
-    # A sound effect: its input, when each use of it starts, and its dB.
-    for index, times, gains in effects:
+        placed.append((hits[0], hits[1], 1.0, tuple(hit_gains), ()))
+    # A sound effect: its input, when each use of it starts, its dB and, for
+    # one that was cut shorter, how much of it is heard (0 = all of it).
+    for index, times, gains, *cuts in effects:
         if times:
-            placed.append((index, times, 1.0, tuple(gains)))
-    for input_index, times, volume, gains in placed:
+            placed.append((index, times, 1.0, tuple(gains),
+                           tuple(cuts[0]) if cuts else ()))
+    for input_index, times, volume, gains, heard in placed:
         names = [f"[cut{input_index}x{n}]" for n in range(len(times))]
         parts.append(
             f"[{input_index}:a]{_STEREO_48K},volume={volume:.3f},"
@@ -512,8 +514,14 @@ def mix_graph(
         for n, at in enumerate(times):
             moved = (f",volume={_decibels(gains[n])}"
                      if n < len(gains) and gains[n] else "")
+            cut = ""
+            if n < len(heard) and heard[n] > 0:
+                # Cut short: it ends there on a short fade, not on a click.
+                fade = min(EFFECT_FADE, heard[n] / 2)
+                cut = (f"atrim=duration={heard[n]:.3f},"
+                       f"afade=t=out:st={heard[n] - fade:.3f}:d={fade:.3f},")
             parts.append(
-                f"[raw{input_index}x{n}]adelay={max(0, int(round(at * 1000)))}:all=1"
+                f"[raw{input_index}x{n}]{cut}adelay={max(0, int(round(at * 1000)))}:all=1"
                 f"{moved}{names[n]}"
             )
         layers.extend(names)
@@ -802,6 +810,8 @@ class Direction:
     # Sound effects from the catalogue (``sound_effects``), made by hand:
     # ``(the second its point lands on, its name, dB)``.
     effects: List[Tuple[float, str, float]] = field(default_factory=list)
+    # The ones cut shorter: how many seconds are heard, by ``(second, name)``.
+    effect_cuts: dict = field(default_factory=dict)
     # Effects on a moment of the picture (``moment_effects``), made by hand:
     # ``(from, to, its name, how strong)``.
     fx: List[Tuple[float, float, str, float]] = field(default_factory=list)
@@ -967,6 +977,26 @@ def _settled(found: Direction, duration: float) -> Direction:
 
 #: How far from its usual level a piece made by hand may be set, in dB.
 LEVEL_RANGE = (-18.0, 6.0)
+
+
+#: A sound effect is not cut shorter than this, and a cut one fades for this long.
+EFFECT_SHORTEST = 0.2
+EFFECT_FADE = 0.08
+
+
+def piece_length(entry: dict) -> float:
+    """How many seconds of a sound effect cut shorter are heard, or 0 for
+    all of it."""
+    try:
+        length = float(entry.get("length") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(EFFECT_SHORTEST, length) if length > 0 else 0.0
+
+
+def heard_seconds(seconds: float, length: float) -> float:
+    """How long a sound of ``seconds`` is heard for when cut to ``length``."""
+    return round(min(seconds, length), 3) if 0 < length < seconds else seconds
 
 
 def piece_level(entry: dict) -> float:
@@ -1199,6 +1229,8 @@ def direct_by_hand(
         elif kind == "effect":
             if entry.get("sound"):
                 found.effects.append((start, str(entry["sound"]), piece_level(entry)))
+                if piece_length(entry):
+                    found.effect_cuts[(start, str(entry["sound"]))] = piece_length(entry)
         elif kind == "music_off":
             found.music_off.append((start, end))
         elif kind == "ambience" and entry.get("sound") in sound_design.BED_RMS_DB:
@@ -1241,7 +1273,9 @@ def seeded(direction: Direction, words: Sequence[ass_subtitles.Word]) -> List[di
         for start, end in direction.beds[kind]:
             one("ambience", start, end, sound=kind)
     for at, name, level in direction.effects:
-        one("effect", at, sound=name, **({"level": level} if level else {}))
+        one("effect", at, sound=name, **({"level": level} if level else {}),
+            **({"length": direction.effect_cuts[(at, name)]}
+               if (at, name) in direction.effect_cuts else {}))
     for start, end, name, strength in direction.fx:
         one("fx", start, end, fx=name,
             **({"strength": strength} if abs(strength - 1.0) >= 0.01 else {}))
@@ -1285,10 +1319,12 @@ def hand_items(
             try:
                 sound = sound_effects.known(str(entry.get("sound") or ""))
                 item.update(label=sound["label"], seconds=sound["seconds"],
-                            lands=sound["lands"])
+                            lands=sound["lands"], heard=heard_seconds(
+                                sound["seconds"], piece_length(entry)))
             except sound_effects.SoundEffectError:
                 # Its file was taken away: shown, so that it can be changed.
-                item.update(label="missing sound", seconds=1.0, lands=0.0, missing=True)
+                item.update(label="missing sound", seconds=1.0, lands=0.0, heard=1.0,
+                            missing=True)
         items.append(item)
     return items
 
@@ -1526,7 +1562,7 @@ def editor_direction(
         "hit_levels": [direction.hit_gains.get(at, 0.0) for at in direction.hits],
         "level_range": list(LEVEL_RANGE),
         # Sound effects: where each one's point lands and where it starts.
-        "effects": _described_effects(direction.effects),
+        "effects": _described_effects(direction.effects, direction.effect_cuts),
         # Effects on a moment of the picture, for the preview to draw.
         "fx": [{"start": round(start, 3), "end": round(end, 3), "name": name,
                 "strength": strength}
@@ -1598,7 +1634,9 @@ def editor_direction(
     }
 
 
-def _described_effects(effects: Sequence[Tuple[float, str, float]]) -> List[dict]:
+def _described_effects(
+    effects: Sequence[Tuple[float, str, float]], cuts: Optional[dict] = None,
+) -> List[dict]:
     found = []
     for at, name, level in effects:
         try:
@@ -1608,6 +1646,7 @@ def _described_effects(effects: Sequence[Tuple[float, str, float]]) -> List[dict
         found.append({
             "at": round(at, 3), "start": round(max(0.0, at - sound["lands"]), 3),
             "seconds": sound["seconds"], "name": name, "label": sound["label"],
+            "heard": heard_seconds(sound["seconds"], (cuts or {}).get((at, name), 0.0)),
             "level": level, "gain_db": sound["gain_db"],
         })
     return found
@@ -1808,7 +1847,10 @@ def render(
                 next_input,
                 # Its point lands on the moment: it starts that much earlier.
                 [max(0.0, at - sound["lands"]) for at, _level in uses],
-                [level + sound["gain_db"] for _at, level in uses]))
+                [level + sound["gain_db"] for _at, level in uses],
+                # 0 where all of it is heard.
+                [cut if 0 < cut < sound["seconds"] else 0.0 for cut in (
+                    direction.effect_cuts.get((at, name), 0.0) for at, _level in uses)]))
             next_input += 1
         score_input = None
         if direction.score:

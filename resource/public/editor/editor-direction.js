@@ -27,6 +27,8 @@ const DIRECTION_CHARS = { text: 40, tagline: 60, figure: 16, caption: 48 };
 const DIRECTION_SHORTEST = 1;
 /* A pointer that moved less than this many pixels clicked; it did not drag. */
 const DIRECTION_SLOP = 3;
+// A sound effect is not cut shorter than this (finishing.EFFECT_SHORTEST).
+const EFFECT_SHORTEST = 0.2;
 
 const DIRECTION_KINDS = {
   title: { name: "Title", row: "row-a", css: "title", lasts: true },
@@ -130,12 +132,21 @@ function drawDirectionItems(lane, ready, px) {
         + (item.missing ? " missing" : "");
       mark.dataset.lead = String(lead);
       mark.style.left = tx(item.start - lead) + "px";
-      mark.style.width = Math.max(10, (Number(item.seconds) || 1) * px) + "px";
+      mark.style.width = Math.max(10, effectHeard(item) * px) + "px";
       mark.textContent = directionItemLabel(item);
       const point = document.createElement("span");
       point.className = "sfx-point";
       point.style.left = lead * px + "px";
       mark.appendChild(point);
+      // Its end can be dragged in to cut it shorter, and out again as far
+      // as the sound goes.
+      if (!item.missing) {
+        const grip = document.createElement("span");
+        grip.className = "dir-grip right";
+        grip.title = "Drag to cut the sound shorter";
+        grip.addEventListener("pointerdown", (event) => startEffectCut(event, item));
+        mark.appendChild(grip);
+      }
     } else {
       mark.className = "dir-hit dir-item";
     }
@@ -228,6 +239,89 @@ function startDirectionDrag(event, item, mode) {
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+}
+
+/** How many seconds of a sound effect are heard: all of it, or as much as
+    it was cut to. */
+function effectHeard(item) {
+  const whole = Number(item.seconds) || 1;
+  const heard = Number(item.heard) || whole;
+  return Math.min(whole, heard);
+}
+
+/** Cut a sound effect shorter (or let it out again) by its right end. The
+    sound keeps starting where it did; what is past the end is not heard, and
+    the end fades for a moment so it does not click. */
+function startEffectCut(event, item) {
+  if (event.button !== 0) return;
+  event.stopPropagation();
+  event.preventDefault();
+  const mark = event.currentTarget.closest(".dir-item");
+  const px = state.pxPerSecond;
+  const whole = Number(item.seconds) || 1;
+  const from = item.start - (Number(item.lands) || 0);
+  const startX = event.clientX;
+  const was = effectHeard(item);
+  let heard = was;
+  let dragged = false;
+  let refused = "";
+
+  const onMove = (move) => {
+    const by = move.clientX - startX;
+    if (!dragged && Math.abs(by) < DIRECTION_SLOP) return;
+    if (!dragged) refused = directionBlocked();
+    if (refused) return;
+    dragged = true;
+    const end = snapTime(from + was + by / px, move, { item: item.id });
+    heard = Math.max(EFFECT_SHORTEST, Math.min(whole, end - from));
+    mark.classList.add("dragging");
+    mark.style.width = Math.max(10, heard * px) + "px";
+    mark.title = `${heard.toFixed(1)}s of ${whole.toFixed(1)}s`;
+  };
+
+  const onUp = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    hideSnapGuide();
+    if (!dragged) {
+      if (refused) say(refused, "warn");
+      openDirectionItem(item);
+      return;
+    }
+    // Its whole length again is no cut at all.
+    changeDirectionItem(item.id,
+      { length: heard >= whole - 0.01 ? 0 : Number(heard.toFixed(3)) }, "");
+  };
+
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+}
+
+/** The length of a sound effect in its panel: how much of it is heard. */
+function drawEffectLengthField(group, item) {
+  const whole = Number(item.seconds) || 0;
+  if (!item.sound || !whole) return;
+  const wrap = document.createElement("div");
+  wrap.className = "field";
+  const caption = document.createElement("label");
+  caption.textContent = "Length (seconds)";
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = String(EFFECT_SHORTEST);
+  input.max = whole.toFixed(1);
+  input.step = "0.1";
+  input.value = effectHeard(item).toFixed(1);
+  input.addEventListener("input", () => {
+    const asked = Number(input.value);
+    item.length = asked > 0 && asked < whole - 0.01 ? Math.max(EFFECT_SHORTEST, asked) : 0;
+  });
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = `The whole sound is ${whole.toFixed(1)}s. A shorter length cuts `
+    + "its end off, on a short fade. On the Direction track, drag its right "
+    + "edge to do the same.";
+  wrap.append(caption, input);
+  group.append(wrap, hint);
 }
 
 /** The piece with this id as the direction now has it, or null. */
@@ -359,7 +453,12 @@ function saveDirectionItem(item) {
     : item.kind === "stat" ? { figure: item.figure, caption: item.caption }
       : item.kind === "ambience" ? { sound: item.sound, level: Number(item.level) || 0 }
         : item.kind === "impact" ? { level: Number(item.level) || 0 }
-          : item.kind === "effect" ? { sound: item.sound, level: Number(item.level) || 0 }
+          : item.kind === "effect" ? {
+            sound: item.sound, level: Number(item.level) || 0,
+            // Only when it was typed: another sound starts whole again.
+            ...(item.length === undefined || item.length === null
+              ? {} : { length: Number(item.length) || 0 }),
+          }
             : item.kind === "fx" ? { fx: item.fx, strength: Number(item.strength) || 1 }
               : {};
   if (item.fresh) {
@@ -447,8 +546,13 @@ function drawDirectionItemPanel(item) {
     choice("Sound", "sound", [["wind", "Wind"], ["room", "Room tone"]]);
     drawLevelField(says, item);
   } else if (item.kind === "effect") {
-    drawSoundPicker(says, item, () => { if (save) save.disabled = !complete(); });
+    drawSoundPicker(says, item, () => {
+      // Another sound has another length: its cut does not carry over.
+      item.length = undefined;
+      if (save) save.disabled = !complete();
+    });
     drawLevelField(says, item);
+    if (!item.fresh) drawEffectLengthField(says, item);
   } else if (item.kind === "fx") {
     drawFxPicker(says, item, () => { if (save) save.disabled = !complete(); });
   } else {

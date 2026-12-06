@@ -349,11 +349,14 @@ function playEffects(found, before, at) {
   if (jumped) stopEffects();
   effects.forEach((effect, number) => {
     const into = at - effect.start;
-    const starting = !jumped && effect.start > before && effect.start <= at;
-    const under = jumped && into >= 0 && into < effect.seconds - 0.1;
-    if (!starting && !under) return;
+    const heard = Number(effect.heard) || effect.seconds;
     const key = `${number}:${effect.name}`;
     let audio = effectPlayers.get(key);
+    // One cut shorter stops where it was cut.
+    if (audio && !audio.paused && heard < effect.seconds && into >= heard) audio.pause();
+    const starting = !jumped && effect.start > before && effect.start <= at;
+    const under = jumped && into >= 0 && into < heard - 0.1;
+    if (!starting && !under) return;
     if (!audio) {
       audio = new Audio(soundUrl(effect.name));
       audio.preload = "auto";

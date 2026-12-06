@@ -156,6 +156,7 @@ def _worded(kind: str, fields: dict, entry: dict) -> None:
                 entry.pop("strength", None)
             else:
                 entry["strength"] = round(strength, 2)
+    sound_before = entry.get("sound")
     if kind == "effect" and (given("sound") or "sound" not in entry):
         try:
             entry["sound"] = sound_effects.known(str(fields.get("sound") or ""))["name"]
@@ -163,6 +164,27 @@ def _worded(kind: str, fields: dict, entry: dict) -> None:
             raise DirectionError(
                 "choose the sound effect from the list"
                 + (f" ({exc})" if fields.get("sound") else "")) from exc
+    if kind == "effect":
+        # Cut shorter: how many seconds of it are heard. 0, or its whole
+        # length and more, is all of it; another sound starts whole again.
+        try:
+            whole = sound_effects.known(entry["sound"])["seconds"]
+        except sound_effects.SoundEffectError:
+            whole = float("inf")  # its file was taken away: left as it is
+        if given("length"):
+            try:
+                length = float(fields.get("length"))
+            except (TypeError, ValueError) as exc:
+                raise DirectionError("the length is a number of seconds") from exc
+            if length < 0:
+                raise DirectionError(f"the length cannot be under 0, got {length:g}")
+            entry["length"] = round(max(finishing.EFFECT_SHORTEST, length), 3)
+            if length == 0:
+                entry.pop("length")
+        elif entry["sound"] != sound_before:
+            entry.pop("length", None)
+        if entry.get("length", 0) >= whole - 0.01:
+            entry.pop("length", None)
     if kind in ("impact", "ambience", "effect") and given("level"):
         try:
             level = float(fields.get("level"))
