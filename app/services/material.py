@@ -1497,7 +1497,8 @@ def _openai_image_size(video_aspect: VideoAspect) -> str:
 
 
 def _openai_image_prompt(
-    search_term: str, prompt_template: str = "", *, alone: bool = False
+    search_term: str, prompt_template: str = "", *, alone: bool = False,
+    nobody: bool = False,
 ) -> str:
     """
     把脚本关键词包装成最终提示词。
@@ -1520,6 +1521,8 @@ def _openai_image_prompt(
     A preset's sentences about what the picture shows (Claymation's water and
     sky, ``ImageStyle.if_shown``) follow when the term mentions it, unless
     ``alone``: one subject on a plain background, a cast member's picture.
+    ``nobody``: a picture that shows no one (a cast place or thing), drawn
+    without the preset's sentence about people (``ImageStyle.of_people``).
     """
     template = image_style_model.current_template(
         str(prompt_template or "").strip()
@@ -1527,6 +1530,9 @@ def _openai_image_prompt(
     )
     if not template or "{term}" not in template:
         return search_term
+    shown = "" if alone else image_style_model.shown_sentences(template, search_term)
+    if nobody:
+        template = image_style_model.for_nobody(template)
     # A template that goes on with a sentence after the term ("{term}.
     # Claymation stop-motion style: ...") takes the term without its own full
     # stop, or the prompt would read "... at sunset.. Claymation".
@@ -1535,7 +1541,6 @@ def _openai_image_prompt(
         prompt = template.replace("{term}", term)
     except Exception:
         return search_term
-    shown = "" if alone else image_style_model.shown_sentences(template, search_term)
     return f"{prompt.rstrip(' .')}. {shown}" if shown else prompt
 
 
@@ -1583,6 +1588,17 @@ _KEPT_FROM_PICTURE = {
 }
 
 
+#: A cast member is drawn from a picture where they fill the frame, and came
+#: back in scenes a head taller than everyone near them, or a giant beside the
+#: little reapers of a field's picture. Said at the end of every scene drawn
+#: with the cast; with it, Ruth and the reapers came out of one size.
+_SAME_SCALE = (
+    "Everyone is to the same scale as everyone else and as the place: "
+    "grown-ups are about as tall as one another, and nobody is bigger than "
+    "the doors, walls and plants around them would allow."
+)
+
+
 def _with_references_prompt(prompt: str, references: list) -> str:
     """What the model that draws with references is asked: the scene, with the
     cast's pictures.
@@ -1619,7 +1635,8 @@ def _with_references_prompt(prompt: str, references: list) -> str:
         + f" Draw a new picture of this scene, not a copy of the pictures: {scene}. "
         + "In it, " + "; ".join(kept) + ". "
         + "Where the words and the pictures disagree about how they look, follow "
-        "the pictures. Pose them, frame them and light them as the scene says."
+        "the pictures. Pose them, frame them and light them as the scene says. "
+        + _SAME_SCALE
     )
 
 

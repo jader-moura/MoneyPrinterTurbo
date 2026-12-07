@@ -144,6 +144,33 @@ class TestSaidOnlyOfWhatIsShown(unittest.TestCase):
     def prompt(self, term, template=None, **how):
         return material._openai_image_prompt(term, template or self.CLAY, **how)
 
+    def test_a_picture_of_nobody_is_not_told_how_people_look(self):
+        """Said of an empty road, it put two little figures on it."""
+        empty = self.prompt("A dusty road through dry hills at sunset", nobody=True)
+        self.assertNotIn("People", empty)
+        self.assertIn("handmade tabletop miniature. Everything it shows", empty)
+        self.assertIn("visible fingerprints", self.prompt("a road"))
+        self.assertTrue(empty.endswith(self.SKY))
+        self.assertNotIn("  ", empty)
+
+    def test_the_people_a_scene_names_are_made_with_care(self):
+        """Villagers no cast member stands for came out as rough lumps."""
+        prompt = self.prompt("a judge listening to a small gathering of villagers")
+        self.assertIn("each with a distinct face of their own", prompt)
+
+    def test_a_scene_with_the_cast_keeps_everyone_to_one_scale(self):
+        prompt = material._with_references_prompt(
+            "Ruth gleaning behind the reapers", [{"name": "Rute", "kind": "character"}])
+        self.assertTrue(prompt.endswith(material._SAME_SCALE))
+        self.assertIn("as the scene says. Everyone is to the same scale", prompt)
+
+    def test_the_people_sentence_is_in_the_template(self):
+        style = next(one for one in image_style.IMAGE_STYLE_PRESETS
+                     if one.style_id == "claymation")
+        self.assertIn(style.of_people, style.template)
+        self.assertEqual(image_style.for_nobody("{term}, oil painting"),
+                         "{term}, oil painting")
+
     def test_the_template_itself_names_neither(self):
         self.assertNotIn("water", self.CLAY.lower())
         self.assertNotIn("sky", self.CLAY.lower())

@@ -291,7 +291,47 @@ class TestThePicturesOfTheCast:
         task_id, sent = drawn
         cast.draw(task_id, "the-clock-shop")
         assert sent[0]["size"] == "1536x1024"
-        assert "nobody in it" in sent[0]["prompt"]
+        assert "deserted and quiet" in sent[0]["prompt"]
+        assert "nobody" not in sent[0]["prompt"]
+
+    def test_a_place_is_drawn_without_the_people_its_description_names(self, drawn):
+        """Qwen draws whoever is named, even in "There're no people in the
+        image": a barley field came back with reapers in it."""
+        task_id, sent = drawn
+        cast.update(task_id, "the-clock-shop", description=(
+            "an ancient town gate of pale limestone, stone benches along the "
+            "sides where elders sit, reapers with sickles, dusty ground. "
+            "There're no people in the image"))
+        clay = image_style.template_for_style("claymation")
+        with patch.object(scene_editor, "_image_prompt_template", return_value=clay):
+            cast.draw(task_id, "the-clock-shop")
+        prompt = sent[0]["prompt"]
+        assert "stone benches along the sides, dusty ground." in prompt
+        for word in ("elders", "reapers", "people", "People"):
+            assert word not in prompt
+        assert "Claymation stop-motion style" in prompt
+
+    def test_a_person_is_drawn_with_the_style_sentence_about_people(self, drawn):
+        task_id, sent = drawn
+        clay = image_style.template_for_style("claymation")
+        with patch.object(scene_editor, "_image_prompt_template", return_value=clay):
+            cast.draw(task_id, "maria")
+        assert "People have simple rounded shapes" in sent[0]["prompt"]
+
+
+@pytest.mark.parametrize("description, look", [
+    ("a barley field, tall ripe stalks, reapers with sickles, warm sunlight",
+     "a barley field, tall ripe stalks, warm sunlight"),
+    ("stone benches along the sides where elders sit",
+     "stone benches along the sides"),
+    ("a clock shop, walls covered in clocks, a glass counter",
+     "a clock shop, walls covered in clocks, a glass counter"),
+    ("a crowd of villagers", ""),
+    ("a stable. Nobody is in it.", "a stable."),
+    ("a seashell beach, a mandolin on the sand", "a seashell beach, a mandolin on the sand"),
+])
+def test_a_place_look_names_no_one(description, look):
+    assert cast.place_look(description) == look
 
     def test_a_person_in_claymation_stands_on_nothing_but_the_backdrop(self, drawn):
         """Claymation's sentences about water and sky drew clay waves at the

@@ -212,8 +212,12 @@ viewer should see as they really were, use a photo scene instead.
 - `name` — what the story calls it.
 - `look` — one line a painter could follow without the story. A person: sex,
   age, build, skin, face, hair, and clothes **with their colours**. A place:
-  what it is, era, materials, colours. A thing: shape, colours, materials. This
-  is what their picture is drawn from.
+  what it is, era, materials, colours — the place alone, with **no people or
+  animals in its look** ("stone benches", not "benches where elders sit"; "a
+  barley field with sheaves", not "reapers in a barley field"), and no "no
+  people" either: whatever the look names is drawn into the place's picture,
+  and then into every scene drawn with it. The scene prompts put people in it.
+  A thing: shape, colours, materials. This is what their picture is drawn from.
 - On a scene, `cast` lists who and what its **picture shows**, at most three,
   most important first. Not who the narration mentions: "she never forgave
   him" over a picture of an empty kitchen shows the kitchen, not her.

@@ -527,6 +527,52 @@ def check_draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
     return {**member, "instruction": change}
 
 
+#: Words that put somebody into a place's picture. Qwen-Image-Edit draws what a
+#: prompt names, said in any way: "reapers with sickles" in a barley field's
+#: description, "benches where elders sit" at a gate, even "There're no people
+#: in the image", drew them, and every scene drawn with the place then had
+#: those tiny figures in it next to a full-size cast member.
+_PEOPLE_WORDS = re.compile(
+    r"\b(?:people|persons?|person's|man|men|woman|women|child|children|kids?|"
+    r"boys?|girls?|babies|baby|crowds?|villagers?|workers?|reapers?|harvesters?|"
+    r"farmers?|shepherds?|elders?|soldiers?|guards?|merchants?|traders?|"
+    r"vendors?|sellers?|priests?|monks?|travell?ers?|pilgrims?|visitors?|"
+    r"customers?|passers-by|passersby|pedestrians?|townspeople|townsfolk|"
+    r"figures?|someone|somebody|anyone|anybody|nobody|no one|everyone|"
+    r"families|family|servants?|slaves?|laborers?|labourers?|fishermen|"
+    r"fisherman|sailors?|animals?|sheep|goats?|cattle|cows?|horses?|donkeys?|"
+    r"camels?|dogs?|cats?|birds?|pessoas?|homens?|mulher(?:es)?|crian[çc]as?|"
+    r"ningu[ée]m|gente)\b",
+    re.IGNORECASE,
+)
+#: Where a clause turns from the place to who is in it: "benches along the
+#: sides where elders sit" keeps its benches.
+_TURNS = re.compile(r"\s+(?:where|with|and|full of|filled with|crowded with|"
+                    r"busy with|in which|on which|while)\s+", re.IGNORECASE)
+
+
+def place_look(description: str) -> str:
+    """A place's description without the people and animals it names, which
+    would be drawn into its picture (``_PEOPLE_WORDS``). A clause that names
+    them keeps what comes before it turns to them, or goes."""
+    kept = []
+    for clause in re.split(r"(?<=[,;.])\s+", str(description or "").strip()):
+        if not _PEOPLE_WORDS.search(clause):
+            kept.append(clause)
+            continue
+        cut = clause
+        while _PEOPLE_WORDS.search(cut):
+            turns = list(_TURNS.finditer(cut))
+            if not turns:
+                cut = ""
+                break
+            cut = cut[:turns[-1].start()]
+        if cut.strip(" ,;."):
+            end = clause[-1] if clause[-1] in ",;." else ""
+            kept.append(cut.rstrip(" ,;.") + end)
+    return " ".join(kept).strip().rstrip(",;")
+
+
 def sheet_prompt(member: dict) -> str:
     """What a member's own picture shows: one of them, whole, plainly lit, on
     nothing. The scenes are drawn with it, so anything else in it (a second
@@ -540,8 +586,11 @@ def sheet_prompt(member: dict) -> str:
                 "viewer, a calm expression, on a plain, empty light grey backdrop "
                 "with nothing else in the picture, even soft light")
     if member["kind"] == "place":
+        # Said without naming anyone ("nobody in it" names somebody), from a
+        # description without the people it named (``place_look``).
+        look = place_look(look) or member["name"]
         return (f"{member['name']}: {look}. An establishing view of this place, "
-                "the whole of it in view, empty, nobody in it, even daylight")
+                "the whole of it in view, deserted and quiet, even daylight")
     return (f"{member['name']}: {look}. This one object alone, the whole of it, "
             "in the middle of a plain light grey background, with nothing else "
             "in the picture, even soft light")
@@ -596,7 +645,8 @@ def draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
         payload = {
             "model": model, "n": 1, "size": SIZES[asked["kind"]],
             "prompt": material._openai_image_prompt(
-                sheet_prompt(asked), template, alone=asked["kind"] != "place"),
+                sheet_prompt(asked), template, alone=asked["kind"] != "place",
+                nobody=asked["kind"] != "character"),
         }
     logger.info(
         f"drawing {asked['name']} ({asked['kind']}) for the cast of {task_id}"

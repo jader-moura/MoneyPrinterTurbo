@@ -59,6 +59,11 @@ class ImageStyle:
     # on a plain grey backdrop. Never said of a subject drawn alone (a cast
     # member's reference picture), whatever its description mentions.
     if_shown: tuple = ()
+    # The template's sentence about how people are made, left out of a
+    # picture that shows nobody (a cast place or thing, ``for_nobody``):
+    # said of an empty road it put two little figures on it, and of a
+    # house's clay jars it gave them eyes.
+    of_people: str = ""
 
 
 # Claymation, rewritten for Qwen-Image-Edit, which drew the old wording as a
@@ -72,12 +77,23 @@ class ImageStyle:
 # made Qwen add an animal and a truck to a scene that had neither, so it is
 # not listed. Water stayed real until it was said to be clay too, which is
 # said only where there is water (``if_shown``), and the sky with it.
+#
+# How its people are made. The second sentence because the people a scene
+# names but the cast does not ("a small gathering of villagers") came out as
+# rough lumps beside the cast's carefully sculpted figures; told this, each
+# villager had a face of their own. Left out of a picture of nobody
+# (``ImageStyle.of_people``).
+_CLAY_PEOPLE = (
+    "People have simple rounded shapes, big expressive eyes and visible"
+    " fingerprints. Every person in it is sculpted with the same care, each"
+    " with a distinct face of their own, clear features and well-made hands"
+    " and clothes."
+)
 _CLAY_TEMPLATE = (
     "{term}. Claymation stop-motion style: the whole picture is a handmade"
     " tabletop miniature. Everything it shows is sculpted from matte"
     " plasticine clay or made of painted card, and nothing is added that the"
-    " description does not mention. People have simple rounded shapes, big"
-    " expressive eyes and visible fingerprints. Toy-like scale, tilt-shift"
+    " description does not mention. " + _CLAY_PEOPLE + " Toy-like scale, tilt-shift"
     " miniature look with a shallow depth of field, soft studio light. It must"
     " look like a frame from a stop-motion film, not like a real place and not"
     " like a digital render"
@@ -245,6 +261,7 @@ IMAGE_STYLE_PRESETS = (
             (_WATER_WORDS, "The water is sculpted from clay, in rounded clay waves."),
             (_SKY_WORDS, "The sky is a painted backdrop."),
         ),
+        of_people=_CLAY_PEOPLE,
     ),
     ImageStyle(
         "paper_cutout",
@@ -335,6 +352,16 @@ def current_template(template) -> str:
     for style in IMAGE_STYLE_PRESETS:
         if text in style.former:
             return style.template
+    return text
+
+
+def for_nobody(template) -> str:
+    """The template to draw a picture that shows nobody with: a preset's
+    ``of_people`` sentence taken out (``current_template`` first)."""
+    text = current_template(template)
+    for style in IMAGE_STYLE_PRESETS:
+        if style.template == text and style.of_people:
+            return " ".join(text.replace(style.of_people, " ").split())
     return text
 
 

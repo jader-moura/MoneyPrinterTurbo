@@ -3251,7 +3251,9 @@ with what each one looks like, and say which scenes show which.
    - name: what the story calls it: Maria, the farmhouse, the red pickup.
    - what it looks like: one line a painter can follow without the story.
      A person: sex, age, build, skin, face, hair, and clothes with their
-     colours. A place: what it is, its era, materials and colours. A thing:
+     colours. A place: what it is, its era, materials and colours, the place
+     alone: name no people or animals in it ("stone benches", not "benches
+     where elders sit"), and do not write "no people" either. A thing:
      its shape, colours and materials. Take it from the scenes; invent only
      what they leave open, so that it fits the story.
 3. Then one line for EVERY scene from {first} to {last}, in order:
