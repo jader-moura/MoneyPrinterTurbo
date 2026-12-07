@@ -2728,3 +2728,113 @@ canvas.wave {
 .video-list li.running .state { color: var(--accent); }
 .video-list li.done .state { color: var(--text); }
 .video-list li.failed .state { color: var(--danger); white-space: normal; }
+
+/* ---------- the cast ----------
+
+   A window of cards, one per person, place or thing that comes back: its
+   picture large enough to judge a face by, what it looks like, and what to do
+   with it. Approved ones are edged in green, so what is left stands out. */
+.modal-box.cast-box {
+  width: min(1100px, 100%);
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+.cast-summary { margin: 0 0 10px; font-size: 13px; color: #f0dca0; }
+.cast-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 12px;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 2px;
+}
+.cast-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.cast-card.approved { border-color: #3e7a5c; box-shadow: inset 0 0 0 1px #3e7a5c; }
+.cast-picture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 260px;
+  background: #0d0f13;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+}
+.cast-picture img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
+.cast-picture.drawing { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.cast-state { font-size: 12px; font-weight: 600; }
+.cast-state.ok { color: #9fd8b8; }
+.cast-state.waiting { color: var(--warn); }
+.cast-state.none { color: var(--muted); }
+.cast-row { display: flex; gap: 6px; }
+.cast-row input { flex: 1; min-width: 0; }
+.cast-card input, .cast-card textarea, .cast-card select {
+  padding: 5px 7px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.cast-card textarea { resize: vertical; min-height: 54px; }
+.cast-scenes { font-size: 11px; color: var(--muted); }
+.cast-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cast-actions .btn { flex: 1 1 auto; }
+.cast-change { display: flex; gap: 6px; }
+.cast-change input { flex: 1; min-width: 0; }
+.cast-earlier { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.cast-earlier span { font-size: 11px; color: var(--muted); margin-right: 2px; }
+.cast-earlier img {
+  width: 38px;
+  height: 38px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.cast-earlier img:hover { border-color: var(--accent); }
+
+/* "In this picture", in a scene's panel. */
+.cast-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.cast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 3px;
+  background: var(--panel-2);
+  border: 1px solid #6b5a28;
+  border-radius: 999px;
+  font-size: 12px;
+}
+.cast-chip.approved { border-color: #3e7a5c; }
+.cast-chip img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
+.cast-chip-off {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 3px;
+}
+.cast-chip-off:hover { color: var(--danger); }
+.insp-group > select {
+  padding: 5px 7px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}

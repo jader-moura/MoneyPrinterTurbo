@@ -76,6 +76,38 @@ touched would keep their automatic lengths and the cut would not match what you
 laid out. Pressing **Auto** on every scene returns the task to the old
 behaviour.
 
+## The cast: the same people, places and things in every picture
+
+Each picture is drawn on its own from its own prompt, so a character described
+in two scenes comes out as two different people. With **Keep the same people,
+places and things in every picture** ticked in the new-video form (it is on by
+default for *AI pictures (image server)*), the video gets a **cast**:
+
+1. When the scenes are cut, the language model reads every scene and lists who
+   and what comes back in two or more of them (people, places, things), what
+   each looks like, and which scenes show which. A scene plan can name the
+   cast itself (see the scene-plan skill).
+2. The run stops before drawing, and the banner over the timeline says
+   **First, the cast**. **Open the cast** (also the **Cast** button on the
+   left rail) shows one card per member. **Draw** gives each a picture of its
+   own, in the video's style. Then **Draw again**, **Change…** (say what to
+   change: "make her hair grey"; everything else stays), **Upload…** a picture
+   of your own, or click an earlier picture to go back to it. **Approve** it
+   when it is right. Any new picture has to be approved again.
+3. **Draw the pictures** stays locked until every member is approved, and the
+   server refuses it too. The scenes that show cast members are drawn with
+   their pictures by Qwen-Image-Edit-2511 on the local image server, which
+   keeps their faces, clothes and shapes. Scenes without anyone from the cast
+   are drawn by Z-Image as before.
+
+Which members a scene shows (three at most) is in the scene's panel, under
+**In this picture**: add one from the list, or take one off. It moves with the
+scene and is undone with it. A scene drawn from a photo uses the photo, not
+the cast. **Find the cast again** replaces the whole cast.
+
+Nothing after the pictures changes: animating scenes, the narration, the
+render.
+
 ## Over the API
 
 Run the pipeline to the materials stage, then edit and render:

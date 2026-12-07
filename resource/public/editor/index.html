@@ -44,6 +44,8 @@
   <!-- 先试一张。最贵的错误不是一张图画坏了,是整批两百张都照着一个不对的
        画风画完——那要几个小时,而且看得出不对的时候已经付过钱了。 -->
   <button id="approve-one" class="btn" hidden>Try one first</button>
+  <!-- The cast is approved before the pictures are drawn (editor-cast.js). -->
+  <button id="approve-cast" class="btn" hidden>Open the cast</button>
   <button id="approve-draw" class="btn primary">Draw the pictures</button>
 </div>
 
@@ -493,6 +495,36 @@
   </div>
 </div>
 
+<!-- The cast: the people, places and things that come back in several scenes.
+     Each has a picture of its own, drawn once and approved; the scenes that
+     show them are drawn with those pictures, so they look the same every
+     time. Nothing is drawn before every one is approved. -->
+<div id="cast-modal" class="modal" hidden>
+  <div class="modal-box wide cast-box">
+    <h2>The cast</h2>
+    <p class="hint">The people, places and things that come back in several
+      scenes. Each gets a picture of its own: draw it, draw it again, change it
+      by saying what to change, or upload your own, then approve it. Once all
+      are approved, every scene that shows them is drawn with their pictures,
+      so they look the same each time. Which scene shows whom is in each
+      scene's panel, under <b>In this picture</b>.</p>
+    <p id="cast-warn" class="hint warn" hidden></p>
+    <p id="cast-summary" class="cast-summary"></p>
+    <div id="cast-grid" class="cast-grid"></div>
+    <div class="modal-foot">
+      <button id="cast-add-character" class="btn small">+ Person</button>
+      <button id="cast-add-place" class="btn small">+ Place</button>
+      <button id="cast-add-thing" class="btn small">+ Thing</button>
+      <button id="cast-find" class="btn small"
+        title="The language model reads every scene and lists who and what comes back, with what each looks like and which scenes show them. It replaces the cast there is.">Find the cast</button>
+      <span id="cast-status" class="hint"></span>
+      <span class="spacer"></span>
+      <button id="cast-draw-all" class="btn small primary" hidden>Draw them all</button>
+      <button id="cast-close" class="btn small">Close</button>
+    </div>
+  </div>
+</div>
+
 <!-- A few seconds of a YouTube video for a scene. The user finds the video in
      their own browser; here they say which part of it. -->
 <div id="footage-modal" class="modal" hidden>
@@ -647,6 +679,10 @@
     <button id="music-toggle" class="rail-btn" disabled><span class="ico">♪</span>Sound</button>
     <button id="effects-toggle" class="rail-btn" disabled><span class="ico">✦</span>Effects</button>
     <button id="publish-toggle" class="rail-btn" disabled><span class="ico">▲</span>YouTube</button>
+    <!-- Not a docked panel: the cast is pictures to look at, so it opens in a
+         window of its own (editor-cast.js). -->
+    <button id="cast-toggle" class="rail-btn" disabled hidden
+      title="The people, places and things that come back in several scenes, each with a picture you approve"><span class="ico">☺</span>Cast</button>
   </nav>
   <div id="dock" class="dock" hidden></div>
   <section class="viewer">
@@ -862,6 +898,7 @@
 <script src="editor-fx.js"></script>
 <script src="editor-voice.js"></script>
 <script src="editor-cut.js"></script>
+<script src="editor-cast.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

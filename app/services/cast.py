@@ -1,0 +1,811 @@
+"""The cast of a video: the people, places and things that come back.
+
+Why
+---
+Every scene is drawn on its own, from its own prompt. The image model has
+never seen "Maria" before, so it draws a different woman each time she is in
+a scene, a different house each time the story goes home, a different car.
+The cast fixes that the way a production does: every person, place or thing
+that comes back gets one picture, drawn once and approved, and each scene it
+is in is drawn *with* that picture shown to the model. The model that draws
+with references (Qwen-Image-Edit-2511 on the local image server) keeps what
+they show: the same face, the same clothes, the same house.
+
+How
+---
+1. **Find.** When the scenes are cut (``task._find_scenes_for_photos``) the
+   language model reads the scene prompts and lists who and what comes back,
+   what each one looks like, and which scenes show which (``find``). A scene
+   plan can name the cast itself (``keep_planned``). The user can add, change
+   and remove members, and say which are in a scene.
+2. **Draw and approve.** Each member gets a picture of its own: drawn from its
+   description in the video's style, drawn again, changed with an instruction
+   ("make her hair grey", drawn by the reference model from the picture it
+   has), or uploaded. Every new picture has to be approved again.
+3. **Only then the scenes.** "Draw the pictures" is refused while a member is
+   not approved (``require_approved``). A scene that shows members is drawn
+   with their pictures (``references_for``); a scene that shows none is drawn
+   as it always was.
+
+Where it lives
+--------------
+The members in the task's ``script.json`` under ``"cast"``; their pictures in
+``<task>/cast/``, named by member and content, so no picture is ever written
+over; which members a scene shows on the scene itself (``scene["cast"]``),
+so that it moves, is copied and is undone with the scene.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import os
+import re
+import time
+import uuid
+from typing import Any, Iterable, Optional
+
+from loguru import logger
+
+from app.config import config
+from app.services import llm, material, reference_image, scene_manifest, scene_plan
+from app.services import task_artifacts
+from app.services.scene_manifest import SceneError
+from app.utils import utils
+
+#: What a member can be.
+KINDS = scene_plan.CAST_KINDS
+#: Members one video can have. Each is a picture to draw and approve, so a
+#: list longer than this is a chore rather than help.
+MOST_MEMBERS = scene_plan.MOST_CAST
+#: Members one scene can show. The reference model takes at most three
+#: pictures, and each costs the card about as much as the picture drawn.
+MOST_PER_SCENE = scene_manifest.MOST_CAST_PER_SCENE
+#: Earlier pictures of a member that are kept to go back to.
+MOST_EARLIER = 8
+#: In ``script.json``.
+KEY = "cast"
+#: Under the task folder.
+FOLDER = "cast"
+#: The size each kind is drawn at. OpenAI's own sizes, which the local image
+#: server snaps to the nearest it can do (864x1536, 1536x864, 1024x1024): a
+#: person stands, a place is wide, a thing is square.
+SIZES = {"character": "1024x1536", "place": "1536x1024", "thing": "1024x1024"}
+NAME_CHARS = 60
+DESCRIPTION_CHARS = 700
+INSTRUCTION_CHARS = 400
+#: What an id looks like; ids go into file names and addresses.
+_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+#: What a picture's file name looks like: the member, then the content.
+_FILE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}-[0-9a-f]{12}\.png")
+
+
+class CastError(SceneError):
+    """Something about the cast cannot be done. Says what, and which member."""
+
+
+# ---------------------------------------------------------------------------
+# Reading and writing
+# ---------------------------------------------------------------------------
+
+
+def _editing(task_id: str):
+    # The same per-task lock every scene edit takes: a member removed while a
+    # scene's cast is being set must not be written back by the other.
+    from app.services import scene_editor
+
+    return scene_editor._editing(task_id)
+
+
+def _words(value: Any, most: int) -> str:
+    return " ".join(str(value or "").split())[:most].strip()
+
+
+def _clean(raw: Any) -> Optional[dict]:
+    if not isinstance(raw, dict):
+        return None
+    member_id = str(raw.get("id") or "").strip()
+    name = _words(raw.get("name"), NAME_CHARS)
+    if not _ID.fullmatch(member_id) or not name:
+        return None
+    kind = str(raw.get("kind") or "").strip()
+    picture = str(raw.get("file") or "").strip()
+    earlier = [
+        str(one) for one in raw.get("earlier") or []
+        if isinstance(one, str) and _FILE.fullmatch(one)
+    ][:MOST_EARLIER]
+    return {
+        "id": member_id,
+        "kind": kind if kind in KINDS else "character",
+        "name": name,
+        "description": _words(raw.get("description"), DESCRIPTION_CHARS),
+        "file": picture if _FILE.fullmatch(picture) else "",
+        # Only a picture can be approved.
+        "approved": bool(raw.get("approved")) and _FILE.fullmatch(picture) is not None,
+        "made": str(raw.get("made") or ""),
+        "earlier": earlier,
+    }
+
+
+def members(task_id: str) -> list[dict]:
+    """The cast, as stored. Empty when the video has none."""
+    stored = task_artifacts.read_script_data(task_id).get(KEY)
+    listed = stored.get("members") if isinstance(stored, dict) else None
+    return [one for one in (_clean(raw) for raw in listed or []) if one]
+
+
+def _save(task_id: str, listed: list[dict]) -> None:
+    if not task_artifacts.patch_script_data(task_id, **{KEY: {"members": listed}}):
+        raise CastError("the cast could not be saved")
+
+
+def _find(listed: list[dict], member_id: Any) -> dict:
+    wanted = str(member_id or "").strip()
+    for one in listed:
+        if one["id"] == wanted:
+            return one
+    raise CastError(f"there is no {wanted!r} in this video's cast")
+
+
+def scene_cast(scene: Any) -> list[str]:
+    """The ids of the members a scene shows, in order."""
+    listed = scene.get(KEY) if isinstance(scene, dict) else None
+    return [str(one) for one in listed or [] if isinstance(one, str)]
+
+
+def _new_id(name: str, kind: str, taken: Iterable[str]) -> str:
+    """An id for a new member, out of its name where it can be: ``maria``,
+    ``the-farmhouse``. Readable in a scene plan and in a file name."""
+    taken = set(taken)
+    slug = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")[:32].strip("-")
+    if not slug or not slug[0].isalnum():
+        slug = f"{kind[0]}{uuid.uuid4().hex[:6]}"
+    candidate, number = slug, 2
+    while candidate in taken:
+        candidate = f"{slug}-{number}"
+        number += 1
+    return candidate
+
+
+# ---------------------------------------------------------------------------
+# What the editor shows
+# ---------------------------------------------------------------------------
+
+
+def picture_url(task_id: str, name: str, endpoint: str = "") -> str:
+    if not name:
+        return ""
+    base = (endpoint or "").rstrip("/")
+    return f"{base}/api/v1/tasks/{task_id}/cast/pictures/{name}"
+
+
+def describe(task_id: str, endpoint: str = "", *, check: bool = True) -> dict:
+    """The cast for the editor: each member with its picture, the pictures it
+    had before, and the scenes it is in; and whether the scenes can be drawn.
+
+    ``check`` also asks the image server whether it can draw with reference
+    pictures. The timeline carries the cast without it: it is read after
+    every edit, and a server that is down would hold each read for seconds."""
+    listed = members(task_id)
+    where: dict[str, list[int]] = {one["id"]: [] for one in listed}
+    for scene in scene_manifest.load(task_id)["scenes"]:
+        for member_id in scene_cast(scene):
+            if member_id in where:
+                where[member_id].append(int(scene.get("index", 0)))
+    shown = []
+    for one in listed:
+        shown.append({
+            **{key: one[key] for key in ("id", "kind", "name", "description",
+                                          "approved", "made", "file")},
+            "picture": picture_url(task_id, one["file"], endpoint),
+            "earlier": [
+                {"file": name, "picture": picture_url(task_id, name, endpoint)}
+                for name in one["earlier"]
+            ],
+            "scenes": where.get(one["id"], []),
+        })
+    waiting = [one["name"] for one in listed if not one["approved"]]
+    described = {
+        "members": shown,
+        "kinds": list(KINDS),
+        "most_per_scene": MOST_PER_SCENE,
+        "most_members": MOST_MEMBERS,
+        "approved": len(listed) - len(waiting),
+        # The scenes can be drawn: nobody in the cast, or everybody approved.
+        "ready": not waiting,
+        "waiting": waiting,
+    }
+    if check:
+        described["available"] = availability()
+    return described
+
+
+_AVAILABLE: dict = {"at": 0.0, "answer": None}
+#: How long an answer about the image server is believed, in seconds.
+_AVAILABLE_SECONDS = 15.0
+
+
+def availability() -> dict:
+    """Whether the image server can draw with reference pictures.
+
+    Asked of its ``/health``, which names the model that does it for each of
+    its own (``withReferences``). A server started before that existed has no
+    such field and would draw a plain picture, ignoring the references; the
+    drawing itself checks that too (``material``), but saying so here lets
+    the editor say it before anything is drawn.
+    """
+    now = time.monotonic()
+    if _AVAILABLE["answer"] is not None and now - _AVAILABLE["at"] < _AVAILABLE_SECONDS:
+        return _AVAILABLE["answer"]
+    answer = _ask_the_image_server()
+    _AVAILABLE.update(at=now, answer=answer)
+    return answer
+
+
+def _ask_the_image_server() -> dict:
+    import requests
+
+    base = str(config.app.get("openai_image_base_url", "") or "").strip().rstrip("/")
+    model = str(config.app.get("openai_image_model", "") or "").strip()
+    if not base or not model:
+        return {"ok": False, "reason": "the image server is not set up "
+                "(openai_image_base_url and openai_image_model in config.toml)"}
+    root = base[:-3] if base.endswith("/v1") else base
+    try:
+        response = requests.get(f"{root}/health", timeout=3)
+        health = response.json() if response.status_code == 200 else None
+    except Exception as exc:  # noqa: BLE001 - any failure is "cannot tell"
+        return {"ok": None, "reason": f"the image server at {root} is not answering "
+                f"({type(exc).__name__}); start it to draw the cast"}
+    if not isinstance(health, dict):
+        return {"ok": False, "reason": f"{root} does not look like the local image "
+                "server, which is the one that draws with reference pictures"}
+    drawers = health.get("withReferences")
+    if not isinstance(drawers, dict):
+        return {"ok": False, "reason": "the image server running was started before "
+                "it could draw with reference pictures; stop it and start it again "
+                "(scripts/start-local.sh)"}
+    if model not in drawers:
+        return {"ok": False, "reason": f"the image server has no model that draws "
+                f"with reference pictures for {model!r}"}
+    return {"ok": True, "reason": "", "model": drawers[model]}
+
+
+# ---------------------------------------------------------------------------
+# Changing the cast
+# ---------------------------------------------------------------------------
+
+
+def _require_idle(task_id: str) -> None:
+    from app.services import scene_editor
+
+    scene_editor._require_idle(task_id)
+
+
+def _kind(value: Any) -> str:
+    kind = str(value or "").strip().lower()
+    if kind not in KINDS:
+        raise CastError(f"a member of the cast is one of {', '.join(KINDS)}, not {kind!r}")
+    return kind
+
+
+def add(task_id: str, *, kind: Any, name: Any, description: Any = "") -> dict:
+    """A new member, with no picture yet."""
+    _require_idle(task_id)
+    kind = _kind(kind)
+    name = _words(name, NAME_CHARS)
+    if not name:
+        raise CastError("a member of the cast needs a name")
+    with _editing(task_id):
+        listed = members(task_id)
+        if len(listed) >= MOST_MEMBERS:
+            raise CastError(
+                f"a cast has at most {MOST_MEMBERS} members; remove one first")
+        if any(one["name"].casefold() == name.casefold() for one in listed):
+            raise CastError(f"{name} is already in the cast")
+        member = {
+            "id": _new_id(name, kind, (one["id"] for one in listed)),
+            "kind": kind, "name": name,
+            "description": _words(description, DESCRIPTION_CHARS),
+            "file": "", "approved": False, "made": "", "earlier": [],
+        }
+        listed.append(member)
+        _save(task_id, listed)
+    return member
+
+
+def update(task_id: str, member_id: Any, *, kind: Any = None, name: Any = None,
+           description: Any = None) -> dict:
+    """A member's kind, name or description. The picture stays, and stays
+    approved: it is what the scenes will be drawn with, whatever the words say.
+    Drawing it again from the new description is the user's next click."""
+    _require_idle(task_id)
+    with _editing(task_id):
+        listed = members(task_id)
+        member = _find(listed, member_id)
+        if kind is not None:
+            member["kind"] = _kind(kind)
+        if name is not None:
+            name = _words(name, NAME_CHARS)
+            if not name:
+                raise CastError("a member of the cast needs a name")
+            if any(one is not member and one["name"].casefold() == name.casefold()
+                   for one in listed):
+                raise CastError(f"{name} is already in the cast")
+            member["name"] = name
+        if description is not None:
+            member["description"] = _words(description, DESCRIPTION_CHARS)
+        _save(task_id, listed)
+    return member
+
+
+def remove(task_id: str, member_id: Any) -> dict:
+    """Takes a member out of the cast and out of every scene. Its pictures
+    stay on disk, like every picture this app has drawn."""
+    from app.services import edit_history
+
+    _require_idle(task_id)
+    with _editing(task_id):
+        listed = members(task_id)
+        member = _find(listed, member_id)
+        listed.remove(member)
+        scenes = scene_manifest.load(task_id)["scenes"]
+        touched = False
+        for scene in scenes:
+            ids = scene_cast(scene)
+            if member["id"] in ids:
+                kept = [one for one in ids if one != member["id"]]
+                if kept:
+                    scene[KEY] = kept
+                else:
+                    scene.pop(KEY, None)
+                touched = True
+        _save(task_id, listed)
+        if touched:
+            with edit_history.labelled(f"Remove {member['name']} from the cast"):
+                scene_manifest.save_scenes(task_id, scenes)
+    return member
+
+
+def set_for_scene(task_id: str, index: Any, ids: Any) -> dict:
+    """Which members a scene shows. The order is the order of the reference
+    pictures the scene is drawn with."""
+    from app.services import edit_history, scene_editor
+
+    _require_idle(task_id)
+    if not isinstance(ids, (list, tuple)):
+        raise CastError("the cast of a scene is a list of member ids")
+    with _editing(task_id):
+        known = {one["id"]: one for one in members(task_id)}
+        wanted: list[str] = []
+        for one in ids:
+            member_id = str(one or "").strip()
+            if member_id not in known:
+                raise CastError(f"there is no {member_id!r} in this video's cast")
+            if member_id not in wanted:
+                wanted.append(member_id)
+        if len(wanted) > MOST_PER_SCENE:
+            raise CastError(
+                f"a scene can show at most {MOST_PER_SCENE} members of the cast: "
+                "the picture is drawn with one reference picture for each")
+        scenes = scene_editor._scenes_or_fail(task_id)
+        position = scene_editor._scene_at(scenes, index)
+        if wanted:
+            scenes[position][KEY] = wanted
+        else:
+            scenes[position].pop(KEY, None)
+        with edit_history.labelled(f"Cast of scene {position + 1}"):
+            scene_manifest.save_scenes(task_id, scenes)
+        return scene_manifest.load(task_id)["scenes"][position]
+
+
+def approve(task_id: str, member_id: Any, approved: bool = True) -> dict:
+    """Approves a member's picture, or takes the approval back."""
+    with _editing(task_id):
+        listed = members(task_id)
+        member = _find(listed, member_id)
+        if approved and not member["file"]:
+            raise CastError(
+                f"{member['name']} has no picture yet; draw or upload one first")
+        member["approved"] = bool(approved)
+        _save(task_id, listed)
+    return member
+
+
+def use_earlier(task_id: str, member_id: Any, name: Any) -> dict:
+    """Goes back to a picture the member had before. Not approved: the user
+    looks at it again and says so."""
+    wanted = str(name or "").strip()
+    with _editing(task_id):
+        listed = members(task_id)
+        member = _find(listed, member_id)
+        if wanted not in member["earlier"]:
+            raise CastError(f"{wanted!r} is not an earlier picture of {member['name']}")
+        if not os.path.isfile(_path(task_id, wanted)):
+            raise CastError("that picture is no longer on disk")
+        member["earlier"].remove(wanted)
+        _put_picture(member, wanted, made="earlier")
+        _save(task_id, listed)
+    return member
+
+
+def _put_picture(member: dict, name: str, *, made: str) -> None:
+    if member["file"] and member["file"] != name:
+        member["earlier"] = ([member["file"]] + [
+            one for one in member["earlier"] if one not in (member["file"], name)
+        ])[:MOST_EARLIER]
+    member["file"] = name
+    member["made"] = made
+    member["approved"] = False
+
+
+# ---------------------------------------------------------------------------
+# Pictures
+# ---------------------------------------------------------------------------
+
+
+def _folder(task_id: str) -> str:
+    return os.path.join(utils.task_dir(str(task_id)), FOLDER)
+
+
+def _path(task_id: str, name: str) -> str:
+    return os.path.join(_folder(task_id), name)
+
+
+def picture_path(task_id: str, name: Any) -> str:
+    """Where one of the cast's pictures is. Only names this module made."""
+    wanted = str(name or "").strip()
+    if not _FILE.fullmatch(wanted):
+        raise CastError("that is not the name of a picture of the cast")
+    path = _path(task_id, wanted)
+    if not os.path.isfile(path):
+        raise CastError("that picture of the cast is not on disk")
+    return path
+
+
+def _keep(task_id: str, member_id: str, data: bytes) -> str:
+    """Writes a PNG into the cast folder under its content's name."""
+    name = f"{member_id}-{hashlib.sha256(data).hexdigest()[:12]}.png"
+    path = _path(task_id, name)
+    if not os.path.isfile(path):
+        os.makedirs(_folder(task_id), exist_ok=True)
+        with open(path + ".part", "wb") as handle:
+            handle.write(data)
+        os.replace(path + ".part", path)
+    return name
+
+
+def _png(raw: bytes) -> bytes:
+    """Any picture as PNG bytes, decoded and checked the way uploads are."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(raw)) as opened:
+        opened.load()
+        picture = opened.convert("RGB")
+    out = io.BytesIO()
+    picture.save(out, format="PNG")
+    return out.getvalue()
+
+
+def keep_upload(task_id: str, member_id: Any, raw: bytes, filename: str = "") -> dict:
+    """A picture of the user's own for a member: a photo of the actor, a
+    drawing, a place they know. Checked and re-encoded like any upload."""
+    try:
+        picture = reference_image.uploaded(raw, filename or "that file")
+    except reference_image.ReferenceImageError as exc:
+        raise CastError(str(exc)) from exc
+    with _editing(task_id):
+        listed = members(task_id)
+        member = _find(listed, member_id)
+        _put_picture(member, _keep(task_id, member["id"], picture.data), made="uploaded")
+        _save(task_id, listed)
+    return member
+
+
+def check_draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
+    """What drawing a member's picture needs, checked when it is asked for
+    rather than minutes later in the queue."""
+    from app.services import scene_editor
+
+    _require_idle(task_id)
+    scene_editor._require_free_card()
+    params = scene_editor.load_params(task_id)
+    if str(getattr(params, "video_source", "") or "") != "openai_image":
+        raise CastError(
+            "the cast is drawn by the local image server, and this video's "
+            "pictures come from somewhere else")
+    member = _find(members(task_id), member_id)
+    change = _words(instruction, INSTRUCTION_CHARS)
+    if change and not member["file"]:
+        raise CastError(
+            f"there is no picture of {member['name']} to change yet; draw one first")
+    if not change and not member["description"]:
+        raise CastError(
+            f"say what {member['name']} looks like first: the picture is drawn "
+            "from that")
+    return {**member, "instruction": change}
+
+
+def sheet_prompt(member: dict) -> str:
+    """What a member's own picture shows: one of them, whole, plainly lit, on
+    nothing. The scenes are drawn with it, so anything else in it (a second
+    person, a busy background) would be carried into every scene."""
+    look = member["description"]
+    # The background is asked for without naming what should not be on it:
+    # "no ground, water or scenery" drew clay waves at Maria's feet.
+    if member["kind"] == "character":
+        return (f"{look}. A full-length character reference of this one person "
+                "alone, the whole figure from head to feet, standing, facing the "
+                "viewer, a calm expression, on a plain, empty light grey backdrop "
+                "with nothing else in the picture, even soft light")
+    if member["kind"] == "place":
+        return (f"{member['name']}: {look}. An establishing view of this place, "
+                "the whole of it in view, empty, nobody in it, even daylight")
+    return (f"{member['name']}: {look}. This one object alone, the whole of it, "
+            "in the middle of a plain light grey background, with nothing else "
+            "in the picture, even soft light")
+
+
+_KEEPS = {
+    "character": "the same face, hair, body and clothes",
+    "place": "the same place, with the same buildings, layout, materials and colours",
+    "thing": "the same object, with the same shape, colours and materials",
+}
+
+
+def change_prompt(member: dict, instruction: str) -> str:
+    """The instruction for changing a member's picture, drawn from that picture."""
+    return (f"Change Picture 1: {instruction.rstrip('.')}. Keep everything else "
+            f"exactly as it is: {_KEEPS[member['kind']]}, the same style, light, "
+            "framing and background.")
+
+
+def _size_of(data: bytes) -> str:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as opened:
+        return f"{opened.width}x{opened.height}"
+
+
+def draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
+    """Draws a member's picture, or changes the one it has. Slow (a minute or
+    more): the queue runs it. The new picture is not approved."""
+    from app.services import scene_editor
+
+    asked = check_draw(task_id, member_id, instruction)
+    params = scene_editor.load_params(task_id)
+    template = scene_editor._image_prompt_template(params, None)
+    try:
+        endpoint, model = material._openai_image_endpoint()
+    except ValueError as exc:
+        raise CastError(str(exc).strip("\n #")) from exc
+    if asked["instruction"]:
+        with open(picture_path(task_id, asked["file"]), "rb") as handle:
+            current = handle.read()
+        payload = {
+            "model": model, "n": 1, "size": _size_of(current),
+            "prompt": change_prompt(asked, asked["instruction"]),
+            "references": [base64.b64encode(current).decode("ascii")],
+        }
+    else:
+        # A person or an object stands alone on a plain backdrop: a style's
+        # sentences about the water or the sky its description happens to
+        # mention ("a sailor's cap") would draw them around it. A place is the
+        # world of its scenes, and gets them (``ImageStyle.if_shown``).
+        payload = {
+            "model": model, "n": 1, "size": SIZES[asked["kind"]],
+            "prompt": material._openai_image_prompt(
+                sheet_prompt(asked), template, alone=asked["kind"] != "place"),
+        }
+    logger.info(
+        f"drawing {asked['name']} ({asked['kind']}) for the cast of {task_id}"
+        + (f", changed: {asked['instruction']!r}" if asked["instruction"] else "")
+    )
+    try:
+        raw, failure = material._request_openai_image(endpoint, payload)
+    except Exception as exc:  # noqa: BLE001 - the queue shows the reason
+        raise CastError(f"the picture of {asked['name']} was not drawn: {exc}") from exc
+    if raw is None:
+        raise CastError(f"the picture of {asked['name']} was not drawn: {failure}")
+    try:
+        data = _png(raw)
+    except Exception as exc:  # noqa: BLE001
+        raise CastError(
+            f"the image server's answer for {asked['name']} is not a picture: {exc}"
+        ) from exc
+    with _editing(task_id):
+        listed = members(task_id)
+        # Found again: it may have been renamed, or removed, in the meantime.
+        member = _find(listed, asked["id"])
+        _put_picture(member, _keep(task_id, member["id"], data),
+                     made="changed" if asked["instruction"] else "drawn")
+        _save(task_id, listed)
+    return member
+
+
+# ---------------------------------------------------------------------------
+# Drawing the scenes
+# ---------------------------------------------------------------------------
+
+
+def not_approved(task_id: str) -> list[dict]:
+    return [one for one in members(task_id) if not one["approved"]]
+
+
+def _names(listed: list[dict]) -> str:
+    names = [one["name"] for one in listed]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def require_approved(task_id: str) -> None:
+    """Refuses to draw the scenes while anyone in the cast is not approved."""
+    waiting = not_approved(task_id)
+    if waiting:
+        raise CastError(
+            f"approve the cast before the pictures are drawn: {_names(waiting)} "
+            f"{'is' if len(waiting) == 1 else 'are'} not approved yet "
+            "(the Cast panel)")
+
+
+def _shown_in(task_id: str, scene: dict) -> list[dict]:
+    ids = scene_cast(scene)
+    if not ids:
+        return []
+    known = {one["id"]: one for one in members(task_id)}
+    shown = [known[one] for one in ids if one in known]
+    waiting = [one for one in shown if not one["approved"] or not one["file"]]
+    if waiting:
+        raise CastError(
+            f"this scene shows {_names(waiting)}, who "
+            f"{'is' if len(waiting) == 1 else 'are'} not approved in the cast yet")
+    return shown
+
+
+def require_ready_for(task_id: str, scene: dict) -> None:
+    """Refuses to draw a scene whose members are not all approved."""
+    _shown_in(task_id, scene)
+
+
+def references_for(task_id: str, scene: dict) -> list[dict]:
+    """``[{"id", "name", "kind", "b64"}]``: the pictures a scene is drawn with,
+    in the scene's order. Empty for a scene that shows nobody in the cast."""
+    found = []
+    for member in _shown_in(task_id, scene):
+        try:
+            with open(picture_path(task_id, member["file"]), "rb") as handle:
+                data = handle.read()
+        except (OSError, CastError) as exc:
+            raise CastError(
+                f"the picture of {member['name']} could not be read: {exc}") from exc
+        found.append({"id": member["id"], "name": member["name"],
+                      "kind": member["kind"],
+                      "b64": base64.b64encode(data).decode("ascii")})
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Finding the cast
+# ---------------------------------------------------------------------------
+
+
+def _replace(task_id: str, found: list[dict], per_scene: list[list[str]],
+             *, automatic: bool) -> int:
+    """Puts a whole new cast in, and says which scenes show which."""
+    from app.services import edit_history
+
+    with _editing(task_id):
+        scenes = scene_manifest.load(task_id)["scenes"]
+        for at, scene in enumerate(scenes):
+            ids = per_scene[at] if at < len(per_scene) else []
+            if ids:
+                scene[KEY] = ids[:MOST_PER_SCENE]
+            else:
+                scene.pop(KEY, None)
+        _save(task_id, found)
+        if scenes:
+            if automatic:
+                with edit_history.automatic():
+                    scene_manifest.save_scenes(task_id, scenes)
+            else:
+                with edit_history.labelled("Find the cast"):
+                    scene_manifest.save_scenes(task_id, scenes)
+    return len(found)
+
+
+def find(task_id: str, *, automatic: bool = False, app_config=None) -> dict:
+    """Asks the language model who and what comes back in the pictures, and
+    makes that the cast. Replaces the cast there was (its pictures stay on
+    disk). Members only one scene shows are left out: nothing has to match
+    them. Returns what ``describe`` would, without asking the image server.
+    """
+    from app.services import scene_editor
+
+    if not automatic:
+        _require_idle(task_id)
+    params = scene_editor.load_params(task_id)
+    manifest = scene_manifest.load(task_id)
+    scenes = manifest["scenes"]
+    if not scenes:
+        raise CastError("this video has no scenes yet")
+    spoken = scene_editor.narration_for_scenes(task_id, manifest)
+    pairs = [
+        (spoken[at] if at < len(spoken) else "",
+         str(scene.get("keyword") or "").strip())
+        for at, scene in enumerate(scenes)
+    ]
+    subject = str(getattr(params, "video_subject", "") or "")
+    try:
+        answer = llm.find_cast(subject, pairs, app_config=app_config)
+    except llm.TermGenerationError as exc:
+        raise CastError(f"the cast could not be found: {exc}") from exc
+    found_scenes = answer["scenes"]
+    counted: dict[str, int] = {}
+    for ids in found_scenes:
+        for key in ids:
+            counted[key] = counted.get(key, 0) + 1
+    # People first, then the most seen. Somebody in two scenes is worth a
+    # picture; somebody in one has nothing to match.
+    order = sorted(
+        (key for key, times in counted.items() if times >= 2),
+        key=lambda key: (answer["members"][key]["kind"] != "character", -counted[key]),
+    )[:MOST_MEMBERS]
+    ids: dict[str, str] = {}
+    cast_list: list[dict] = []
+    for key in order:
+        one = answer["members"][key]
+        member_id = _new_id(one["name"], one["kind"], ids.values())
+        ids[key] = member_id
+        cast_list.append({
+            "id": member_id, "kind": one["kind"],
+            "name": _words(one["name"], NAME_CHARS),
+            "description": _words(one["look"], DESCRIPTION_CHARS),
+            "file": "", "approved": False, "made": "", "earlier": [],
+        })
+    per_scene = [[ids[key] for key in listed if key in ids] for listed in found_scenes]
+    _replace(task_id, cast_list, per_scene, automatic=automatic)
+    logger.info(
+        f"the cast of {task_id}: "
+        + (", ".join(f"{one['name']} ({one['kind']}, {counted[key]} scenes)"
+                     for key, one in zip(order, cast_list)) or "nobody comes back")
+    )
+    return {"members": cast_list,
+            "scenes": sum(1 for listed in per_scene if listed)}
+
+
+def keep_planned(task_id: str, plan_cast: Any, planned: Any) -> int:
+    """The cast a scene plan named, and which of its scenes show whom. The
+    plan was checked when it was read (``scene_plan.parse``)."""
+    cast_list = [
+        {"id": one["id"], "kind": one["kind"], "name": one["name"],
+         "description": one["look"], "file": "", "approved": False, "made": "",
+         "earlier": []}
+        for one in plan_cast or []
+    ]
+    known = {one["id"] for one in cast_list}
+    per_scene = [
+        [one for one in (scene.get("cast") or []) if one in known]
+        if isinstance(scene, dict) else []
+        for scene in planned or []
+    ]
+    return _replace(task_id, cast_list, per_scene, automatic=True)
+
+
+def after_scenes(task_id: str, params: Any) -> None:
+    """When the scenes are first cut: the plan's cast, or one the language
+    model finds when the video asked for it. Never stops the video: the
+    editor's "Find the cast" does the same later."""
+    plan_cast = getattr(params, "cast_plan", None)
+    try:
+        if plan_cast:
+            count = keep_planned(task_id, plan_cast, getattr(params, "scene_plan", None))
+            logger.info(f"the scene plan names a cast of {count} for {task_id}")
+        elif getattr(params, "consistent_cast", False):
+            found = find(task_id, automatic=True)
+            logger.info(
+                f"found a cast of {len(found['members'])} for {task_id}, in "
+                f"{found['scenes']} scenes")
+    except Exception as exc:  # noqa: BLE001 - see above
+        logger.warning(
+            f"could not set up the cast of {task_id}; it can be found from the "
+            f"editor: {exc}")

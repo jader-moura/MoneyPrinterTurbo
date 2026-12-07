@@ -60,8 +60,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# gguf, peft and bitsandbytes, which only the model that draws with reference
+# pictures needs, installed beside this file rather than into the interpreter
+# it shares with the video worker (see README.md). Appended, not prepended:
+# nothing in there may shadow what the interpreter already has.
+DEPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".deps")
+if os.path.isdir(DEPS):
+    sys.path.append(DEPS)
 
-from registry import EDITORS, OUTLINES, REGISTRY, ModelSpec, as_json, parse_size, spec_for  # noqa: E402
+from registry import (  # noqa: E402
+    ALSO_DRAWS, ASSEMBLIES, EDITORS, OUTLINES, REGISTRY, WITH_REFERENCES, Assembly,
+    ModelSpec, as_json, drawable_spec, parse_size, spec_for,
+)
 
 # Importing torch must not take the server down: `/health` reporting a broken
 # install is the whole point of `doctor` asking this process rather than
@@ -693,6 +703,162 @@ class Busy(Exception):
     """
 
 
+#: What a model put together from parts (`Assembly`) needs beyond diffusers,
+#: by the name it is imported under. torchvision because transformers 5's
+#: Qwen2-VL processor has a video half that will not load without it, and the
+#: pipeline loads the whole processor; measured: an ImportError after the
+#: 12.8 GB transformer and the text encoder had already been read.
+ASSEMBLY_PACKAGES = ("gguf", "peft", "torchvision")
+
+
+def assemble(spec: ModelSpec, how: Assembly) -> Any:
+    """`spec`'s pipeline from the parts `how` names, rather than the repo whole.
+
+    Measured sizes for Qwen-Image-Edit-2511, which is what this is for: the
+    repo's transformer is 40.9 GB and its text encoder 16.6 GB. The GGUF
+    transformer is 12.8 GB and stays quantized in memory (diffusers
+    dequantizes one layer at a time as it runs), and the text encoder in NF4
+    is about 6 GB. So the whole pipeline needs about 19 GB of host memory and,
+    under CPU offload, never more than the transformer on the card.
+
+    The vision half of the text encoder is left at full precision: it is what
+    reads the reference pictures, and it is small (0.7B).
+    """
+    import importlib.util
+
+    import diffusers
+    import transformers
+    from huggingface_hub import hf_hub_download
+
+    cls = getattr(diffusers, spec.pipeline, None)
+    transformer_cls = getattr(diffusers, how.transformer_class, None)
+    gguf_config = getattr(diffusers, "GGUFQuantizationConfig", None)
+    scheduler_cls = getattr(diffusers, "FlowMatchEulerDiscreteScheduler", None)
+    if None in (cls, transformer_cls, gguf_config, scheduler_cls):
+        raise RuntimeError(
+            f"diffusers {diffusers.__version__} has no {spec.pipeline} or "
+            f"{how.transformer_class}. Upgrade it: pip install -U diffusers"
+        )
+    text_encoder_cls = getattr(transformers, how.text_encoder_class, None)
+    if text_encoder_cls is None:
+        raise RuntimeError(
+            f"transformers {transformers.__version__} has no "
+            f"{how.text_encoder_class}. Upgrade it: pip install -U transformers"
+        )
+    wanted = ASSEMBLY_PACKAGES + (("bitsandbytes",) if how.text_encoder_bits else ())
+    missing = [name for name in wanted if importlib.util.find_spec(name) is None]
+    if missing:
+        # Said before 30 GB are read, in the words of the fix.
+        raise RuntimeError(
+            f"{spec.id} needs {', '.join(missing)}, which this interpreter does "
+            "not have. Install them beside this server as "
+            "local_services/genserver/README.md says under \"Drawing with "
+            "reference pictures\" (requirements-references.txt, and torchvision "
+            "from PyTorch's own index, the build that matches its torch), then "
+            "start it again."
+        )
+
+    dtype = getattr(torch, spec.dtype)
+    gguf_file = os.environ.get("GEN_QWEN_GGUF", "").strip() or how.transformer_file
+    started = time.monotonic()
+    print(f"[genserver] {spec.id}: transformer from {how.transformer_repo}/{gguf_file}",
+          flush=True)
+    transformer = transformer_cls.from_single_file(
+        hf_hub_download(how.transformer_repo, gguf_file),
+        quantization_config=gguf_config(compute_dtype=dtype),
+        torch_dtype=dtype,
+        config=spec.repo,
+        subfolder="transformer",
+    )
+    quantized: dict[str, Any] = {}
+    if how.text_encoder_bits == 4:
+        quantized["quantization_config"] = transformers.BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=dtype,
+            # The part that reads the pictures stays as it is; so does the
+            # head, as transformers would leave it on its own. Matched from
+            # the start of a module's name (transformers 5), and the vision
+            # tower is `model.visual` in the model as built; `visual` is the
+            # name older transformers built it under.
+            llm_int8_skip_modules=["model.visual", "visual", "lm_head"],
+        )
+    # transformers 5 renamed `torch_dtype` to `dtype` and warns on the old one.
+    major = int(str(transformers.__version__).split(".")[0] or 0)
+    named_dtype = {"dtype": dtype} if major >= 5 else {"torch_dtype": dtype}
+    print(f"[genserver] {spec.id}: text encoder"
+          + (" in 4 bits" if how.text_encoder_bits == 4 else ""), flush=True)
+    text_encoder = text_encoder_cls.from_pretrained(
+        spec.repo, subfolder="text_encoder", **named_dtype, **quantized
+    )
+    if quantized:
+        # Said, because the skip list is matched by name and a name that does
+        # not match quantizes the vision part without a word.
+        four = [name for name, module in text_encoder.named_modules()
+                if type(module).__name__ == "Linear4bit"]
+        print(f"[genserver] {spec.id}: {len(four)} layers of the text encoder in "
+              f"4 bits, {sum('visual' in name for name in four)} of them in the "
+              "part that reads pictures", flush=True)
+    pipe = cls.from_pretrained(
+        spec.repo,
+        transformer=transformer,
+        text_encoder=text_encoder,
+        scheduler=scheduler_cls.from_config(how.scheduler),
+        torch_dtype=dtype,
+    )
+    if how.lora_file:
+        print(f"[genserver] {spec.id}: {how.lora_file}", flush=True)
+        pipe.load_lora_weights(
+            how.lora_repo, weight_name=how.lora_file, adapter_name="distilled"
+        )
+    print(f"[genserver] {spec.id} put together in "
+          f"{time.monotonic() - started:.0f}s; commit charge "
+          f"{(own_commit_mb() or 0) // 1024} GB", flush=True)
+    return pipe
+
+
+def stream_the_transformer(pipe: Any, how: Assembly) -> int:
+    """Shares the card the way a model too big to offload whole has to.
+
+    The transformer's blocks stream through the card `how.blocks_on_card` at
+    a time (diffusers group offloading, as the video worker runs Wan), so the
+    card holds a third of it and the rest is room for the picture and its
+    references. The text encoder comes onto the card to read the prompt and
+    the pictures (accelerate's offload hook) and is sent back the moment the
+    transformer starts, which nothing else would do: the pipeline's own
+    `enable_model_cpu_offload` refuses to run beside group offloading. The
+    VAE is small and stays on the card. Returns the blocks per group.
+    """
+    from accelerate import cpu_offload_with_hook
+
+    cuda = torch.device("cuda")
+    blocks = int(os.environ.get("GEN_QWEN_BLOCKS", "").strip() or how.blocks_on_card)
+    # The 4-bit text encoder was quantized on the card; it waits on the host.
+    pipe.text_encoder.to("cpu")
+    gc.collect()
+    torch.cuda.empty_cache()
+    _, encoder_hook = cpu_offload_with_hook(pipe.text_encoder, execution_device=cuda)
+    pipe.vae.to(cuda)
+    for enable in ("enable_slicing", "enable_tiling"):
+        getattr(pipe.vae, enable, lambda: None)()
+    pipe.transformer.enable_group_offload(
+        onload_device=cuda,
+        offload_device=torch.device("cpu"),
+        offload_type="block_level",
+        num_blocks_per_group=blocks,
+    )
+
+    def text_encoder_off(module: Any, args: Any) -> None:
+        if next(pipe.text_encoder.parameters()).device.type != "cpu":
+            encoder_hook.offload()
+            torch.cuda.empty_cache()
+
+    pipe.transformer.register_forward_pre_hook(text_encoder_off)
+    print(f"[genserver] the transformer streams through the card {blocks} blocks "
+          "at a time; the text encoder is on it only while it reads", flush=True)
+    return blocks
+
+
 class Resident:
     """The one model on the card, and the lock that keeps it one."""
 
@@ -764,15 +930,23 @@ class Resident:
 
         import diffusers
 
-        cls = getattr(diffusers, spec.pipeline, None)
-        if cls is None:
-            raise RuntimeError(
-                f"diffusers {diffusers.__version__} has no {spec.pipeline}. "
-                f"Upgrade it: pip install -U diffusers"
-            )
-        dtype = getattr(torch, spec.dtype)
-        pipe = cls.from_pretrained(spec.repo, torch_dtype=dtype)
-        if offload:
+        how = ASSEMBLIES.get(spec.id)
+        if how is not None:
+            pipe = assemble(spec, how)
+        else:
+            cls = getattr(diffusers, spec.pipeline, None)
+            if cls is None:
+                raise RuntimeError(
+                    f"diffusers {diffusers.__version__} has no {spec.pipeline}. "
+                    f"Upgrade it: pip install -U diffusers"
+                )
+            dtype = getattr(torch, spec.dtype)
+            pipe = cls.from_pretrained(spec.repo, torch_dtype=dtype)
+        if how is not None and how.blocks_on_card:
+            # Too big to offload a whole model at a time; see `Assembly`.
+            hold_commit_through_offload()
+            stream_the_transformer(pipe, how)
+        elif offload:
             hold_commit_through_offload()
             pipe.enable_model_cpu_offload()
             # Decoding a 1536x864 image from latents in one piece is the
@@ -1111,6 +1285,14 @@ def health() -> dict:
         # /health that cannot report one.
         "generating": RESIDENT.generating,
         "models": sorted(REGISTRY),
+        # Which model draws with reference pictures for each entry. A client
+        # asks here before offering it; a server without the field predates it.
+        "withReferences": {
+            entry: drawer.id for entry, drawer in WITH_REFERENCES.items()
+        },
+        # Models a picture may name besides `models`: Qwen-Image-Edit, which
+        # then draws every picture itself, in one style.
+        "alsoDraws": sorted(ALSO_DRAWS),
         "torch": {
             "version": None if torch is None else torch.__version__,
             "cuda": None if torch is None else torch.version.cuda,
@@ -1318,6 +1500,73 @@ def decode_reference(value: Any) -> Any:
         raise ValueError(f"image could not be read: {err}") from None
 
 
+#: The longest side a reference picture is kept at. The pipeline reads each
+#: one at about 1 MP anyway; this only stops a huge photo being carried around.
+REFERENCE_LONG_EDGE = 2048
+
+#: What a model that only draws from pictures is told when it is given a
+#: blank canvas to draw a prompt on. Measured with Qwen-Image-Edit-2511 on a
+#: mid-grey canvas: a character reference, a shop interior and a street, each
+#: drawn whole in the style the prompt named, with nothing of the grey left.
+#: The style is the prompt's to set: "replace all of it with this new image"
+#: drew the same claymation scene as this wording did, and wording a
+#: claymation style that looks like it took changing the style, not this.
+CANVAS_INSTRUCTION = (
+    "Picture 1 is only a blank canvas: keep nothing from it. Paint over all "
+    "of it this new picture: {prompt}."
+)
+#: The canvas's colour: mid-grey says nothing about light or colour.
+CANVAS_GREY = (128, 128, 128)
+
+
+def blank_canvas(width: int, height: int) -> Any:
+    from PIL import Image
+
+    return Image.new("RGB", (width, height), CANVAS_GREY)
+
+
+def photo_instruction(prompt: str, follow: Optional[str], strength: Any) -> str:
+    """What a model that only draws from pictures is told about a photograph
+    to redraw, shown to it as Picture 1, for each way the caller asked for:
+
+    * ``follow: "picture"``: the caller wrote the prompt as the instruction
+      already ("Redraw this exact image in this style ..."), as it does for
+      the editing model;
+    * ``follow: "outlines"``: keep every shape where it is;
+    * a ``strength`` (the img2img dial): up to 0.7 keeps the photograph's
+      subject and framing, above it the photograph is only a loose guide.
+    """
+    if follow == "picture":
+        return prompt
+    said = prompt.rstrip(". ")
+    if follow == "outlines":
+        return ("Redraw Picture 1 as a new picture, keeping its composition and "
+                f"the shape and position of everything in it: {said}.")
+    kept = DEFAULT_STRENGTH if strength is None else float(strength)
+    if not 0.0 < kept <= 1.0:
+        raise ValueError(
+            f"strength must be above 0 and at most 1, not {kept}. "
+            "1 ignores the picture; 0 would never leave it."
+        )
+    if kept <= 0.7:
+        return ("Redraw Picture 1 as this picture, keeping its subject, "
+                f"composition and framing: {said}.")
+    return ("Draw this picture, using Picture 1 only as a loose guide to its "
+            f"subject and composition: {said}.")
+
+
+def at_most(image: Any, long_edge: int) -> Any:
+    """`image`, made smaller if its long side is over `long_edge`. Never larger."""
+    from PIL import Image
+
+    longest = max(image.width, image.height)
+    if longest <= long_edge:
+        return image
+    scale = long_edge / longest
+    size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    return image.resize(size, Image.LANCZOS)
+
+
 def whole_reference(image: Any, width: int, height: int, step: int = 1) -> Any:
     """The whole picture, as large as fits inside WIDTHxHEIGHT. Nothing cut.
 
@@ -1440,11 +1689,18 @@ def generate(body: dict) -> dict:
             "and start it again."
         )
     model_id = str(body.get("model") or "").strip()
+    # The model that will be on the card for this request, which is not
+    # `model_id` when the picture is drawn by the editor or with references.
+    target = model_id
+    if body.get("references") is not None and model_id in WITH_REFERENCES:
+        target = WITH_REFERENCES[model_id].id
+    elif str(body.get("follow") or "").strip() == "picture" and model_id in EDITORS:
+        target = EDITORS[model_id].id
     # Before the lock and before anything is allocated. Reading `model_id`
     # unlocked can be a tick out of date, which only ever means asking for
     # slightly more or less headroom than the load will really need.
-    guard_memory(for_a_load=RESIDENT.model_id != model_id)
-    spec = spec_for(model_id)
+    guard_memory(for_a_load=RESIDENT.model_id != target)
+    spec = drawable_spec(model_id)
     prompt = str(body.get("prompt") or "").strip()
     if prompt == "":
         raise ValueError("prompt is empty: there is nothing to generate.")
@@ -1476,6 +1732,86 @@ def generate(body: dict) -> dict:
     # The model that redraws a picture on instruction, when that is what was
     # asked for. A different model from `spec`: see `EDITORS`.
     editor = None
+    # Pictures to draw *with*: a new picture that keeps the people, places and
+    # things they show. Another model again (`WITH_REFERENCES`), and another
+    # request from `image`, which is one picture to redraw.
+    references = body.get("references")
+    drawer = None
+    pictures: list = []
+    # A model that only ever draws from pictures (`Assembly.canvas`), named
+    # for this picture itself, is shown what other models do on their own: a
+    # photograph to redraw becomes Picture 1 with an instruction, and a
+    # prompt alone is painted onto a blank canvas (below).
+    assembly = ASSEMBLIES.get(spec.id)
+    takes_pictures_only = assembly is not None and assembly.canvas
+    from_photo = False
+    on_canvas = False
+    if takes_pictures_only and references is None:
+        if reference is not None:
+            if follow not in (None, "outlines", "picture"):
+                raise ValueError(
+                    f'follow must be "outlines" or "picture", not {follow!r}.'
+                )
+            prompt = photo_instruction(prompt, follow, body.get("strength"))
+            references = [reference]
+            reference = None
+            follow = None
+            from_photo = True
+        else:
+            on_canvas = True
+    if references is not None:
+        if reference is not None:
+            raise ValueError(
+                "send either image (one picture to redraw) or references "
+                "(pictures to draw a new one with), not both."
+            )
+        drawer = WITH_REFERENCES.get(spec.id)
+        if drawer is None:
+            raise ValueError(
+                f"{spec.id} cannot draw with reference pictures: the registry "
+                f"declares no model for it."
+            )
+        how = ASSEMBLIES.get(drawer.id)
+        most = how.most_references if how is not None else 1
+        if not isinstance(references, list) or not references:
+            raise ValueError(
+                f"references must be a list of one to {most} pictures."
+            )
+        if len(references) > most:
+            raise ValueError(
+                f"{drawer.id} takes at most {most} reference pictures, "
+                f"not {len(references)}: each one costs the card about as much "
+                "as the picture being drawn."
+            )
+        if body.get("negativePrompt") not in (None, ""):
+            raise ValueError(
+                f"{drawer.id} takes no negative prompt here: it runs distilled, "
+                "without classifier-free guidance. Say what is wanted instead."
+            )
+        # Never made larger: the pipeline sizes each one itself (about 1 MP
+        # for the drawing, 0.15 MP for the part that reads it). Only made
+        # smaller, so a 50 MP photo is not carried around at full size.
+        pictures = [
+            at_most(decode_reference(item), REFERENCE_LONG_EDGE)
+            for item in references
+        ]
+        if body.get("steps") is None:
+            steps = drawer.steps
+        if body.get("guidance") is None:
+            guidance = drawer.guidance
+    if on_canvas:
+        if body.get("negativePrompt") not in (None, ""):
+            raise ValueError(
+                f"{spec.id} takes no negative prompt: it runs distilled, without "
+                "classifier-free guidance. Say what is wanted instead."
+            )
+        drawer = spec
+        pictures = [blank_canvas(width, height)]
+        prompt = CANVAS_INSTRUCTION.format(prompt=prompt.rstrip(". "))
+        if body.get("steps") is None:
+            steps = drawer.steps
+        if body.get("guidance") is None:
+            guidance = drawer.guidance
     if follow is not None:
         if follow not in ("outlines", "picture"):
             raise ValueError(
@@ -1559,7 +1895,7 @@ def generate(body: dict) -> dict:
         )
 
     # The model that will actually be on the card for this picture.
-    drawing = editor or spec
+    drawing = drawer or editor or spec
 
     # A generation waits its turn rather than being refused: the Node side
     # queues at one in flight, so a second arrival is a caller that meant it.
@@ -1599,7 +1935,14 @@ def generate(body: dict) -> dict:
             if negative is not None:
                 kwargs["negative_prompt"] = negative
             pipe = RESIDENT.pipe
-            if editor is not None:
+            if drawer is not None:
+                # Shown every reference, each introduced as "Picture N"; the
+                # prompt says what to draw with them. True CFG rather than
+                # `guidance_scale`, which this model ignores (and warns about).
+                kwargs.pop("guidance_scale", None)
+                kwargs["true_cfg_scale"] = guidance
+                kwargs["image"] = pictures
+            elif editor is not None:
                 # Shown the picture itself; the prompt is what to do with it.
                 kwargs["image"] = reference
             elif control is not None:
@@ -1649,7 +1992,12 @@ def generate(body: dict) -> dict:
     # reconstructed afterwards from the one that failed.
     print(
         f"[genserver] drew {width}x{height} in {seconds}s"
-        + (f" from a photograph, on instruction, with {drawing.id}"
+        + (f" on a blank canvas, with {drawing.id}" if on_canvas
+           else f" from a photograph shown as Picture 1, with {drawing.id}"
+           if from_photo
+           else f" with {len(pictures)} reference picture(s), with {drawing.id}"
+           if drawer is not None
+           else f" from a photograph, on instruction, with {drawing.id}"
            if editor is not None
            else " along a photograph's outlines" if control is not None
            else " from a photograph" if reference is not None else "")
@@ -1671,7 +2019,13 @@ def generate(body: dict) -> dict:
         "guidance": guidance,
         "seed": seed,
         # So a caller (and a log) can tell a redraw from a fresh picture.
-        "fromImage": reference is not None,
+        "fromImage": reference is not None or from_photo,
+        # How many of the caller's reference pictures it was drawn with (not
+        # the canvas or the photograph this server put in front of the model
+        # itself). A caller that sent some checks this: a server from before
+        # references would have drawn a plain picture and said nothing.
+        "references": 0 if on_canvas or from_photo else len(pictures),
+        "canvas": on_canvas,
         "strength": strength,
         # "outlines" when the picture was held in place by its outlines.
         "follow": follow,
@@ -1756,7 +2110,7 @@ def openai_images(body: dict) -> dict:
     """
     model_id = str(body.get("model") or DEFAULT_MODEL).strip() or DEFAULT_MODEL
     try:
-        spec = spec_for(model_id)
+        spec = drawable_spec(model_id)
     except KeyError as err:
         # 422 rather than the native 404: to an OpenAI client an unknown model
         # is a field it got wrong, not a missing endpoint. `args[0]` rather
@@ -1795,13 +2149,22 @@ def openai_images(body: dict) -> dict:
     # `openai_image` source in MoneyPrinterTurbo — needs no second client,
     # no multipart encoder and no second base url.
     reference = body.get("image")
-    if reference is not None and not spec.img2img:
+    how = ASSEMBLIES.get(spec.id)
+    if reference is not None and not spec.img2img and not (how is not None and how.canvas):
         raise BadRequestBody(
             f"{spec.id} cannot start from a picture: the registry declares no "
             f"img2img pipeline for it."
         )
+    # The same kind of extension: pictures to draw a new one *with*.
+    references = body.get("references")
+    if references is not None and spec.id not in WITH_REFERENCES:
+        raise BadRequestBody(
+            f"{spec.id} cannot draw with reference pictures: the registry "
+            f"declares no model for it."
+        )
 
     data = []
+    drawn_with = 0
     for index in range(count):
         # A seed per image, so `n > 1` is n different pictures rather than n
         # copies. An explicit seed still pins the first one.
@@ -1822,7 +2185,12 @@ def openai_images(body: dict) -> dict:
             for key in ("follow", "followScale", "steps"):
                 if body.get(key) is not None:
                     request[key] = body.get(key)
+        if references is not None:
+            request["references"] = references
+            if body.get("steps") is not None:
+                request["steps"] = body.get("steps")
         result = generate(request)
+        drawn_with = result.get("references", 0)
         data.append({"b64_json": result["pngBase64"], "revised_prompt": prompt})
 
     return {
@@ -1831,11 +2199,17 @@ def openai_images(body: dict) -> dict:
         # Not in OpenAI's response and harmless to a client that ignores it;
         # the one number worth having in a log when the size was snapped.
         "size": f"{width}x{height}",
+        # How many reference pictures each image was drawn with. A client that
+        # sent references and does not find this knows the server predates
+        # them and drew a plain picture.
+        "references": drawn_with,
     }
 
 
 def openai_models() -> dict:
-    """The registry in the shape `GET /v1/models` is expected to have."""
+    """The registry in the shape `GET /v1/models` is expected to have, and the
+    models a picture may name besides (`ALSO_DRAWS`): an OpenAI client picks
+    its model from this list. The native `GET /models` stays the registry."""
     return {
         "object": "list",
         "data": [
@@ -1845,7 +2219,7 @@ def openai_models() -> dict:
                 "owned_by": spec.repo,
                 "created": 0,
             }
-            for spec in REGISTRY.values()
+            for spec in list(REGISTRY.values()) + list(ALSO_DRAWS.values())
         ],
     }
 

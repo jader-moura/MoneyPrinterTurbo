@@ -246,6 +246,9 @@ openai_image_api_keys = []
 # wan_video_python = "C:\\path\\to\\genserver\\.venv\\Scripts\\python.exe"
 # Any image model id your endpoint accepts, for example a local SD checkpoint
 # alias or a provider model name. "zimage-turbo" is genserver's.
+# "qwen-image-edit-2511" draws every picture with Qwen-Image-Edit instead: the
+# scenes, the cast and the photographs, in one style, about twice as slow per
+# picture (local_services/genserver/README.md, "Every picture with Qwen").
 openai_image_model = "zimage-turbo"
 # Optional image size sent to the endpoint. The official OpenAI image API only
 # accepts model-defined sizes (e.g. 1024x1024, 1024x1536, 1536x1024 or "auto"),

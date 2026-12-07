@@ -21,6 +21,7 @@ template has no placeholder — a preset without one would silently generate the
 same picture for every term.
 """
 
+import re
 from dataclasses import dataclass
 
 
@@ -44,6 +45,59 @@ class ImageStyle:
     style_id: str
     label_key: str
     template: str
+    # Wordings this preset had before. A video pins the template text it was
+    # made with, so without these a rewritten preset would leave every older
+    # video showing "Custom" and drawing the old way. Matched as the preset,
+    # and drawn with its current wording (``current_template``).
+    former: tuple = ()
+    # Sentences said only of a picture whose prompt mentions what they are
+    # about, each with the words that show it does: ``((words, sentence),
+    # ...)``, added after the template (``shown_sentences``). Said of every
+    # picture, a sentence about the sea draws a sea: told "where the scene has
+    # water, it is sculpted clay waves", Qwen put a clockmaker's workshop on a
+    # beach at night, and clay waves at the feet of a woman who should stand
+    # on a plain grey backdrop. Never said of a subject drawn alone (a cast
+    # member's reference picture), whatever its description mentions.
+    if_shown: tuple = ()
+
+
+# Claymation, rewritten for Qwen-Image-Edit, which drew the old wording as a
+# clay figure standing in a realistic, rendered world: a real sea, a real
+# sky, real houses. Compared on one scene and seed: putting the style first,
+# or changing the canvas's "paint" to "replace", changed nothing; showing the
+# style card's sample as a reference changed little. What made it claymation
+# was saying that *the whole picture* is a tabletop miniature and everything
+# in it clay, toy-like scale with a tilt-shift look, and what it must not look
+# like. A list of what is clay ("the animals, the buildings, the vehicles")
+# made Qwen add an animal and a truck to a scene that had neither, so it is
+# not listed. Water stayed real until it was said to be clay too, which is
+# said only where there is water (``if_shown``), and the sky with it.
+_CLAY_TEMPLATE = (
+    "{term}. Claymation stop-motion style: the whole picture is a handmade"
+    " tabletop miniature. Everything it shows is sculpted from matte"
+    " plasticine clay or made of painted card, and nothing is added that the"
+    " description does not mention. People have simple rounded shapes, big"
+    " expressive eyes and visible fingerprints. Toy-like scale, tilt-shift"
+    " miniature look with a shallow depth of field, soft studio light. It must"
+    " look like a frame from a stop-motion film, not like a real place and not"
+    " like a digital render"
+)
+# Words for water that is there to be seen. Not "bay" (a bay window), "pool"
+# (a pool table), "stream" (a livestream) or "rain", which is not waves.
+_WATER_WORDS = (
+    "sea", "seas", "seaside", "seafront", "ocean", "oceans", "river", "rivers",
+    "riverbank", "lake", "lakes", "lakeside", "water", "waters", "waterfront",
+    "wave", "waves", "harbour", "harbours", "harbor", "harbors", "beach",
+    "beaches", "shore", "seashore", "coast", "coastal", "coastline", "pond",
+    "canal", "canals", "waterfall", "pier", "boat", "boats", "ship", "ships",
+    "sailboat", "sailing", "swimming pool", "underwater",
+)
+# Not "sunlight", which comes in through windows, or "stars", who are people.
+_SKY_WORDS = (
+    "sky", "skies", "skyline", "sunset", "sunsets", "sunrise", "dusk", "dawn",
+    "twilight", "cloud", "clouds", "cloudy", "starry", "moon", "moonlight",
+    "moonlit", "horizon", "sun",
+)
 
 
 # 顺序即 WebUI 展示顺序：先放最常用的写实类，再到插画与绘画类。
@@ -178,11 +232,19 @@ IMAGE_STYLE_PRESETS = (
         "{term}, 16-bit pixel art, chunky visible pixels, limited colour"
         " palette, retro video game scene, crisp edges",
     ),
+    # Rewritten for Qwen-Image-Edit: see ``_CLAY_TEMPLATE`` for why it reads so.
     ImageStyle(
         "claymation",
         "Image Style Claymation",
-        "{term}, claymation stop-motion scene, handmade plasticine figures"
-        " with visible fingerprints, miniature set, soft studio lighting",
+        _CLAY_TEMPLATE,
+        former=(
+            "{term}, claymation stop-motion scene, handmade plasticine figures"
+            " with visible fingerprints, miniature set, soft studio lighting",
+        ),
+        if_shown=(
+            (_WATER_WORDS, "The water is sculpted from clay, in rounded clay waves."),
+            (_SKY_WORDS, "The sky is a painted backdrop."),
+        ),
     ),
     ImageStyle(
         "paper_cutout",
@@ -257,6 +319,36 @@ def style_for_template(template) -> str:
     if not text:
         return IMAGE_STYLE_CUSTOM
     for style in IMAGE_STYLE_PRESETS:
-        if style.template == text:
+        if style.template == text or text in style.former:
             return style.style_id
     return IMAGE_STYLE_CUSTOM
+
+
+def current_template(template) -> str:
+    """The template to draw with: a preset's former wording becomes the
+    wording it has now, anything else is returned as it is (stripped).
+
+    A video pins the template text it was made with. When a preset is
+    rewritten because its old wording drew the wrong look, an older video
+    should get the look it asked for, not the mistake."""
+    text = str(template or "").strip()
+    for style in IMAGE_STYLE_PRESETS:
+        if text in style.former:
+            return style.template
+    return text
+
+
+def shown_sentences(template, term) -> str:
+    """The preset's ``if_shown`` sentences about what ``term`` mentions, in
+    one string to add after the prompt; "" for any other template, or when
+    the term mentions none of it. Words are matched whole, in any case."""
+    text = current_template(template)
+    said = str(term or "")
+    for style in IMAGE_STYLE_PRESETS:
+        if style.template == text:
+            return " ".join(
+                sentence for words, sentence in style.if_shown
+                if any(re.search(rf"\b{re.escape(word)}\b", said, re.IGNORECASE)
+                       for word in words)
+            )
+    return ""

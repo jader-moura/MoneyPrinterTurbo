@@ -72,6 +72,10 @@ _VIDEO_EXTENSIONS = frozenset(
 VIDEO_MODES = ("image", "text")
 
 _SCENES_KEY = "scenes"
+#: A cast member's id, as ``cast`` makes them.
+_CAST_MEMBER = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+#: The most cast members one scene shows (``cast.MOST_PER_SCENE``).
+MOST_CAST_PER_SCENE = 3
 _STALE_KEY = "audio_stale"
 
 
@@ -385,6 +389,18 @@ def _normalise_scene(raw: Any, index: int) -> dict:
             "file": str(media.get("file")).strip(),
             "at": "after" if str(media.get("at") or "") == "after" else "before",
         }
+    # Which members of the video's cast this scene shows (``cast``), in the
+    # order its picture is drawn with their pictures. On the scene, so it
+    # moves, is copied and is undone with it. Only when there are some.
+    cast = record.get("cast")
+    if isinstance(cast, (list, tuple)):
+        members: list[str] = []
+        for one in cast:
+            member = str(one or "").strip()
+            if _CAST_MEMBER.fullmatch(member) and member not in members:
+                members.append(member)
+        if members:
+            scene["cast"] = members[:MOST_CAST_PER_SCENE]
     # Marked to become a video scene the next time the batch runs: "image"
     # animates this scene's picture, "text" draws a clip from its prompt.
     animate = str(record.get("animate") or "").strip()

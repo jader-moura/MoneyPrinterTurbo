@@ -3184,3 +3184,159 @@ photograph could show.
                     for at, one in enumerate(rated) if one["kind"] != "none")
     )
     return rated
+
+
+# ---------------------------------------------------------------------------
+# The cast: who and what comes back in the pictures of several scenes
+# ---------------------------------------------------------------------------
+
+#: How many scenes one request reads. Each scene is shown with its narration
+#: and its picture prompt, so this is what fits a 4k context with room to
+#: answer.
+CAST_CHUNK = 20
+#: A chunk with scenes left unanswered is asked again, this many times in all.
+CAST_TRIES = 2
+#: What the first letter of an id says the member is.
+CAST_LETTERS = {"C": "character", "P": "place", "T": "thing"}
+#: How much of each prompt and line the model is shown, in words.
+_CAST_PROMPT_WORDS = 45
+_CAST_LINE_WORDS = 30
+#: ``NEW|C1|character|Maria|a woman in her thirties ...``
+_CAST_NEW = re.compile(
+    r"^\s*NEW\s*\|\s*([CPT]\d{1,2})\s*\|\s*([A-Za-z]+)\s*\|\s*([^|\n]{1,80}?)\s*"
+    r"\|\s*([^\n]{3,700}?)\s*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+#: ``21|C1, P1`` or ``21|-``
+_CAST_SCENE = re.compile(
+    r"^\s*(?:scene\s+)?(\d{1,4})\s*\|\s*([^|\n]*?)\s*$", re.MULTILINE | re.IGNORECASE
+)
+_CAST_ID = re.compile(r"\b([CPT]\d{1,2})\b", re.IGNORECASE)
+
+
+def _clip_words(text: str, most: int) -> str:
+    words = str(text or "").split()
+    return " ".join(words[:most]) + (" ..." if len(words) > most else "")
+
+
+def _cast_request(subject: str, known: dict, chunk: List[tuple], start: int) -> str:
+    listed = "\n".join(
+        f"{key}|{one['kind']}|{one['name']}|{one['look']}"
+        for key, one in known.items()
+    ) or "(nothing yet)"
+    shown = "\n".join(
+        f"{start + offset}. Narration: {_clip_words(line, _CAST_LINE_WORDS) or '(silence)'}"
+        f"\n    Picture: {_clip_words(prompt, _CAST_PROMPT_WORDS)}"
+        for offset, (line, prompt) in enumerate(chunk)
+    )
+    first, last = start, start + len(chunk) - 1
+    return f"""The pictures of a video are drawn one scene at a time, by a painter who
+never sees the other scenes. The same people, places and things come back in
+several scenes, and every time they must look the same. Keep the list of them,
+with what each one looks like, and say which scenes show which.
+
+## Already on the list
+{listed}
+
+## Rules
+1. A member of the list is ONE specific person, animal, place or object that
+   the PICTURES of at least two scenes of the video show: the main character,
+   the family's house, a particular car. Not a crowd, not "a police officer"
+   who is someone else each time, not the weather, not an idea.
+2. Add a member with one line:
+   NEW|<id>|<kind>|<name>|<what it looks like>
+   - id: C for a character (a person or an animal), P for a place, T for a
+     thing, then the next free number: C1, C2, P1, T1.
+   - kind: character, place or thing.
+   - name: what the story calls it: Maria, the farmhouse, the red pickup.
+   - what it looks like: one line a painter can follow without the story.
+     A person: sex, age, build, skin, face, hair, and clothes with their
+     colours. A place: what it is, its era, materials and colours. A thing:
+     its shape, colours and materials. Take it from the scenes; invent only
+     what they leave open, so that it fits the story.
+3. Then one line for EVERY scene from {first} to {last}, in order:
+   <scene number>|<ids of the members its picture shows, separated by commas, at most 3>
+   or <scene number>|- when its picture shows none of them.
+   A member is in a scene when its picture shows it, not when the narration
+   only mentions it.
+4. Use the ids already on the list for the members already on it. Answer with
+   these lines and nothing else.
+
+## Video subject
+{" ".join(str(subject or "").split()) or "(not given)"}
+
+## Scenes
+{shown}
+""".strip()
+
+
+def find_cast(subject: str, scenes: List[tuple], *, app_config=None) -> dict:
+    """Who and what comes back in the pictures of several scenes.
+
+    ``scenes`` is one ``(narration, picture prompt)`` per scene. Returns
+    ``{"members": {key: {"kind", "name", "look"}}, "scenes": [[key, ...], ...]}``
+    with one list per scene, in order; keys are the model's own (``C1``).
+
+    Read a chunk at a time, with the list so far carried into the next chunk,
+    so a character met in scene 3 keeps its id in scene 140. Lines rather
+    than JSON, for the reason ``rate_scenes_for_photos`` gives. A scene the
+    model leaves out after ``CAST_TRIES`` is taken to show nobody rather than
+    failing the whole video: the editor lets the user add a member to a scene.
+    A provider error is raised as ``TermGenerationError``.
+    """
+    known: dict = {}
+    found: List[List[str]] = []
+    for start in range(0, len(scenes), CAST_CHUNK):
+        chunk = scenes[start:start + CAST_CHUNK]
+        number = start + 1
+        answered: dict = {}
+        for _attempt in range(CAST_TRIES):
+            request = _cast_request(subject, known, chunk, number)
+            if app_config is None:
+                response = _generate_response(request, without_thinking=True)
+            else:
+                response = _generate_response(
+                    request, app_config=app_config, without_thinking=True
+                )
+            response = str(response or "")
+            if response.startswith("Error: "):
+                raise TermGenerationError(response[len("Error: "):].strip())
+            for key, kind, name, look in _CAST_NEW.findall(response):
+                key = key.upper()
+                if key in known:
+                    continue
+                kind = kind.lower()
+                if kind not in CAST_LETTERS.values():
+                    kind = CAST_LETTERS[key[0]]
+                name = name.strip().strip("\"'“”")
+                if name:
+                    known[key] = {"kind": kind, "name": name, "look": look.strip()}
+            for at, listed in _CAST_SCENE.findall(response):
+                at = int(at)
+                if not number <= at < number + len(chunk) or at in answered:
+                    continue
+                ids = []
+                for key in _CAST_ID.findall(listed):
+                    key = key.upper()
+                    if key in known and key not in ids:
+                        ids.append(key)
+                answered[at] = ids[:3]
+            if len(answered) == len(chunk):
+                break
+            logger.warning(
+                f"the model said which of the cast is in {len(answered)} of "
+                f"{len(chunk)} scenes, asking again"
+            )
+        if len(answered) != len(chunk):
+            logger.warning(
+                f"scenes {number}-{number + len(chunk) - 1}: no answer for "
+                f"{len(chunk) - len(answered)} of them; they are taken to show "
+                "none of the cast"
+            )
+        found.extend(answered.get(at, []) for at in range(number, number + len(chunk)))
+    logger.info(
+        "the cast: "
+        + (", ".join(f"{key} {one['name']} ({one['kind']})" for key, one in known.items())
+           or "nobody comes back")
+    )
+    return {"members": known, "scenes": found}

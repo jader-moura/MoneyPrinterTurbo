@@ -45,7 +45,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from app.services import scene_editor, scene_manifest
+from app.services import cast, scene_editor, scene_manifest
 from app.services.scene_manifest import SceneError
 
 QUEUED = "queued"
@@ -71,6 +71,12 @@ PROMPT = "prompt"
 # voice loads onto the card the pictures are drawn on, so the two never run
 # at the same time. Nothing here is a scene: ``line`` says which line.
 NARRATION = "narration"
+# The picture of one member of the cast (``cast.draw``), drawn or changed. On
+# the card like any picture; not a scene either: ``anchor`` is the member.
+CAST = "cast"
+# The language model reading the scenes to find the cast (``cast.find``). On
+# the card too, as Ollama, the way writing a prompt is.
+CAST_FIND = "cast_find"
 
 
 class _Job:
@@ -302,6 +308,8 @@ def _material_job(
         task_id, index, keyword=keyword, image_style=image_style,
         # A photo used as it is draws nothing.
         drawing=str(follow or "") != scene_editor.AS_IT_IS,
+        # Drawn from a photo, a scene is not drawn with the cast's pictures.
+        with_cast=not (from_photo or photo is not None or follow),
     )
     return _Job(
         task_id=task_id,
@@ -451,6 +459,71 @@ def enqueue_retakes(task_id: str, lines: Any = None, voice: str = "") -> dict:
     return {"queued": queued, "waiting": waiting}
 
 
+def _waiting_or_running(task_id: str, kind: str, anchor: str = "") -> bool:
+    """``_LOCK`` must be held."""
+    jobs = list(_QUEUE) + ([_RUNNING] if _RUNNING is not None else [])
+    return any(
+        job.task_id == task_id and job.kind == kind
+        and (not anchor or job.anchor == anchor)
+        for job in jobs
+    )
+
+
+def enqueue_cast(task_id: str, member_id: Any, instruction: str = "") -> dict:
+    """Queue a cast member's picture: drawn from its description, or, with an
+    ``instruction``, changed from the picture it has. Returns at once."""
+    asked = cast.check_draw(task_id, member_id, instruction)
+    job = _Job(
+        task_id=task_id,
+        index=-1,
+        keyword=asked["name"],
+        image_style=None,
+        anchor=asked["id"],
+        material=asked["file"],
+        kind=CAST,
+        direction=asked["instruction"],
+    )
+    with _LOCK:
+        if _waiting_or_running(task_id, CAST, asked["id"]):
+            raise SceneError(f"the picture of {asked['name']} is already being drawn")
+        _QUEUE.append(job)
+        position = len(_QUEUE)
+        _ensure_worker()
+        _READY.notify()
+    logger.info(
+        f"queued the picture of {asked['name']} for the cast of {task_id} "
+        f"(position {position})"
+    )
+    return job.payload(position)
+
+
+def enqueue_cast_find(task_id: str) -> dict:
+    """Queue the language model reading this video's scenes for its cast."""
+    from app.services import scene_video
+
+    scene_video.refuse_while_running()
+    scene_editor._require_idle(task_id)
+    if not scene_manifest.load(task_id)["scenes"]:
+        raise SceneError("this video has no scenes yet")
+    job = _Job(
+        task_id=task_id, index=-1, keyword="", image_style=None, anchor="",
+        kind=CAST_FIND,
+    )
+    with _LOCK:
+        if _waiting_or_running(task_id, CAST_FIND):
+            raise SceneError("the cast of this video is already being looked for")
+        if _waiting_or_running(task_id, CAST):
+            raise SceneError(
+                "wait for the cast's pictures to be drawn: finding the cast again "
+                "replaces them")
+        _QUEUE.append(job)
+        position = len(_QUEUE)
+        _ensure_worker()
+        _READY.notify()
+    logger.info(f"queued finding the cast of {task_id} (position {position})")
+    return job.payload(position)
+
+
 def enqueue_pending(task_id: str) -> dict:
     """把还没出图的那几段一次全排进队列——用户在提示词那一屏点的"开画"。
 
@@ -472,6 +545,15 @@ def enqueue_pending(task_id: str) -> dict:
     waiting = scene_manifest.pending_scenes(scenes)
     if not waiting:
         raise SceneError("every scene in this task already has a picture")
+    # The cast first: every member drawn and approved, then the scenes. Drawn
+    # before, the scenes that show them would each be drawn with a picture
+    # nobody has said yes to.
+    cast.require_approved(task_id)
+    with _LOCK:
+        if _waiting_or_running(task_id, CAST) or _waiting_or_running(task_id, CAST_FIND):
+            raise SceneError(
+                "the cast is still being drawn or looked for; approve it when it "
+                "is done, then draw the pictures")
 
     # 已经排着的不要再排一遍：用户点两下"开画"不该把每一张画两次。
     with _LOCK:
@@ -488,13 +570,18 @@ def enqueue_pending(task_id: str) -> dict:
             "every picture still missing from this task is already queued"
         )
 
-    plans = [
-        scene_editor.check_regenerate(task_id, scene["index"])
-        for scene in todo
-    ]
-
     # 开画之前定过照片的那几段照着各自那张照片画，其余的照提示词画。
     picks = scene_editor.photo_picks_for_drawing(task_id)
+    plans = [
+        scene_editor.check_regenerate(
+            task_id, scene["index"],
+            with_cast=scene_manifest.scene_id(scene) not in picks,
+        )
+        for scene in todo
+    ]
+    with_cast = {
+        scene_manifest.scene_id(scene) for scene in todo if cast.scene_cast(scene)
+    }
     jobs = [
         _Job(
             task_id=task_id,
@@ -509,9 +596,14 @@ def enqueue_pending(task_id: str) -> dict:
     ]
     # 照片的排前面，用改图模型的那几张又排在最前：换一次模型要一分钟，
     # 同一种画法挨在一起就只换一次。同一组里还是时间线的顺序。
-    # Photos used as they are go first of all: they take a second each.
-    jobs.sort(key=lambda job: -1 if job.follow == scene_editor.AS_IT_IS
-              else 0 if job.follow else 1 if job.from_photo else 2)
+    # Photos used as they are go first of all: they take a second each. The
+    # scenes drawn with the cast go after the plain ones, together: they are
+    # drawn by another model, and loading it takes minutes.
+    jobs.sort(key=lambda job: (
+        -1 if job.follow == scene_editor.AS_IT_IS
+        else 0 if job.follow else 1 if job.from_photo else 2,
+        job.anchor in with_cast and not job.from_photo,
+    ))
 
     queued = []
     with _LOCK:
@@ -752,7 +844,42 @@ def _run(job: _Job) -> None:
     if job.kind == NARRATION:
         _run_narration(job)
         return
+    if job.kind in (CAST, CAST_FIND):
+        _run_cast(job)
+        return
     _run_material(job)
+
+
+def _run_cast(job: _Job) -> None:
+    """A cast member's picture, or the cast found. Errors are kept on the job
+    in the words ``cast`` gives them, like every other job's."""
+    global _RUNNING
+    try:
+        if job.kind == CAST_FIND:
+            found = cast.find(job.task_id)
+            names = [one["name"] for one in found["members"]]
+            job.prompt = (
+                f"{len(names)} found: {', '.join(names)}" if names
+                else "nobody and nothing comes back in several scenes"
+            )
+        else:
+            member = cast.draw(job.task_id, job.anchor, job.direction)
+            job.material = member["file"]
+    except SceneError as exc:
+        job.state = FAILED
+        job.error = str(exc)
+        logger.warning(f"queued {job.kind} job for task {job.task_id} failed: {exc}")
+    except Exception as exc:  # noqa: BLE001 - the worker must outlive one bad job
+        job.state = FAILED
+        job.error = f"unexpected error: {exc}"
+        logger.exception(f"queued {job.kind} job for task {job.task_id} hit an unexpected error")
+    else:
+        job.state = DONE
+    finally:
+        job.finished_at = time.time()
+        with _LOCK:
+            _RUNNING = None
+            _remember(job)
 
 
 def _run_narration(job: _Job) -> None:

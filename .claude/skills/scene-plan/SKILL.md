@@ -86,6 +86,10 @@ the real sound heard at some moments, add `"recording": {"url": ...}` next to
 `"subject"` and `"recording": "19:36.5-19:48"` on the scenes that play it; see
 "A narrated video with the recording inside it" below.
 
+**The cast.** When people, places or things come back in several scenes, add
+`"cast"` next to `"subject"` and `"cast": [ids]` on the scenes that show them,
+so they look the same in every picture; see "Naming the cast" below.
+
 ## Dividing the narration
 
 - One scene is one picture. Aim for **3 to 7 seconds** of speech, about 8 to
@@ -171,6 +175,58 @@ A photo scene still needs a full `prompt`: it tells the redraw what the
 finished picture should show, and it is what gets drawn if the user skips the
 photo. `photo_search` should be specific enough to find the right image:
 name, year, and context ("Renton Washington Kenworth truck plant 1980s").
+
+## Naming the cast
+
+Each picture is drawn on its own, so a woman described in scene 3 and again in
+scene 40 comes out as two different women. The **cast** fixes that: every
+person, place or thing that the pictures of **two or more scenes** show gets one
+picture of its own. The user looks at each one, redraws or changes it until it
+is right, and approves it; only then are the scenes drawn, and every scene that
+shows somebody from the cast is drawn *with* their picture (by a model that
+keeps the face, clothes and shape it is shown). Use it for invented or
+illustrated characters, a family's house, a particular car; for a real person a
+viewer should see as they really were, use a photo scene instead.
+
+```json
+{
+  "subject": "The Clockmaker's Daughter",
+  "cast": [
+    {"id": "maria", "kind": "character", "name": "Maria",
+     "look": "a woman in her thirties, slim, olive skin, short black bob, round glasses, a green raincoat over a grey knitted dress, brown ankle boots"},
+    {"id": "shop", "kind": "place", "name": "the clock shop",
+     "look": "a narrow 1950s clock shop in Lisbon, dark wood panelling, walls covered in wall clocks, a glass counter, warm yellow lamps"}
+  ],
+  "scenes": [
+    {"narration": "Maria opened the shop at seven, as always.",
+     "prompt": "A woman in her thirties with a short black bob and round glasses, in a green raincoat, unlocking the door of a narrow 1950s clock shop in Lisbon at dawn",
+     "cast": ["maria", "shop"]},
+    {"narration": "Nobody came that morning.",
+     "prompt": "An empty cobbled street in 1950s Lisbon in grey morning light"}
+  ]
+}
+```
+
+- `id` — short, lower case, letters, digits and hyphens: `maria`, `the-farmhouse`.
+- `kind` — `character` (a person or an animal), `place` or `thing`.
+- `name` — what the story calls it.
+- `look` — one line a painter could follow without the story. A person: sex,
+  age, build, skin, face, hair, and clothes **with their colours**. A place:
+  what it is, era, materials, colours. A thing: shape, colours, materials. This
+  is what their picture is drawn from.
+- On a scene, `cast` lists who and what its **picture shows**, at most three,
+  most important first. Not who the narration mentions: "she never forgave
+  him" over a picture of an empty kitchen shows the kitchen, not her.
+- At most 12 members. Somebody in one scene only is not cast: nothing has to
+  match them. Crowds, "a police officer" who is a different one each time, and
+  the weather are never cast.
+- Keep describing them in the scene prompts (rule 5 above), in the same words
+  as their `look`: the prompt still says what happens in the picture, and the
+  same words keep the two from disagreeing.
+- A scene is drawn from a photo **or** with the cast, not both, and a map scene
+  shows nobody.
+- The video needs AI pictures from the local image server (the form's "AI
+  pictures (image server)"); it keeps the cast, which nothing else can draw.
 
 ## Directing the edit
 

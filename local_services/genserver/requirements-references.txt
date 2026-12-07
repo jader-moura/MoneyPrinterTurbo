@@ -1,0 +1,28 @@
+# What drawing with reference pictures needs (Qwen-Image-Edit-2511; see
+# README.md, "Drawing with reference pictures"), beyond requirements.txt.
+#
+# Installed beside the server rather than into its interpreter, which the
+# video worker shares, and without their dependencies, which that interpreter
+# already has (torch above all: a pip that "helpfully" fetches another one
+# replaces the Blackwell build with one that cannot run on the card):
+#
+#   <genserver python> -m pip install --no-deps --target local_services/genserver/.deps \
+#       -r local_services/genserver/requirements-references.txt
+#
+# server.py puts that folder on its path at startup.
+#
+# torchvision is needed too (transformers 5 will not load the Qwen2-VL
+# processor without it) but is not listed here: it must be the build that
+# matches the interpreter's torch, and PyPI does not have that one. For torch
+# 2.11.0+cu128, from PyTorch's own index:
+#
+#   <genserver python> -m pip install --no-deps --target local_services/genserver/.deps \
+#       "torchvision==0.26.0+cu128" --index-url https://download.pytorch.org/whl/cu128
+
+# The transformer is read from a GGUF file (12.8 GB at Q4_K_M).
+gguf>=0.17
+# The 4-step Lightning LoRA goes on through peft.
+peft>=0.17
+# The text encoder is quantized to 4 bits as it loads. 0.46 or later has the
+# CUDA 12.8 build a Blackwell card (sm_120) needs.
+bitsandbytes>=0.46

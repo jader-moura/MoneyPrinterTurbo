@@ -451,7 +451,9 @@ def test_native_load_and_unload_still_work(server):
 def test_v1_models_lists_the_registry(server):
     body = server.get("/v1/models").json()
     assert body["object"] == "list"
-    assert [entry["id"] for entry in body["data"]] == ["zimage-turbo"]
+    # The registry, then what a picture may name besides (`ALSO_DRAWS`).
+    assert [entry["id"] for entry in body["data"]] == [
+        "zimage-turbo", "qwen-image-edit-2511"]
     assert body["data"][0]["owned_by"] == "Tongyi-MAI/Z-Image-Turbo"
 
 
@@ -1104,6 +1106,253 @@ def test_an_entry_without_one_says_so(resident):
     spec = dataclasses.replace(srv.REGISTRY["zimage-turbo"], img2img="")
     with pytest.raises(ValueError, match="img2img"):
         srv.RESIDENT.starting_from_image(spec)
+
+
+# --- drawing a new picture with reference pictures ---------------------------
+#
+# The same person, place or thing in every scene: the references are shown to
+# another model (Qwen-Image-Edit) beside an empty canvas. What matters is that
+# they reach that model, as pictures, in order, and that nothing else does.
+
+DRAWER = srv.WITH_REFERENCES["zimage-turbo"].id
+
+
+def test_the_references_reach_the_drawing_model_in_order(server):
+    first, second = a_png(colour=(255, 0, 0)), a_png(colour=(0, 0, 255))
+    response = draw(server, references=[first, second], prompt="the two of them")
+    assert response.status_code == 200, response.text
+    call = server.pipe.calls[0]
+    assert [picture.getpixel((0, 0)) for picture in call["image"]] == [
+        (255, 0, 0), (0, 0, 255)]
+    assert call["prompt"] == "the two of them"
+    body = response.json()
+    assert body["references"] == 2
+    assert body["drawnBy"] == DRAWER
+    assert server.loads == [(DRAWER, True)]
+
+
+def test_it_runs_distilled_without_guidance(server):
+    body = draw(server, references=[a_png()]).json()
+    call = server.pipe.calls[0]
+    assert "guidance_scale" not in call, "the model ignores it and warns"
+    assert call["true_cfg_scale"] == 1.0
+    assert call["num_inference_steps"] == body["steps"] == 4
+    assert "negative_prompt" not in call
+
+
+def test_the_size_asked_for_is_the_size_drawn(server):
+    draw(server, references=[a_png(width=40, height=80)], size="864x1536")
+    call = server.pipe.calls[0]
+    assert (call["width"], call["height"]) == (864, 1536)
+
+
+def test_a_huge_reference_is_made_smaller_and_a_small_one_left_alone(server):
+    draw(server, references=[a_png(width=4000, height=1000), a_png(width=64, height=32)])
+    big, small = server.pipe.calls[0]["image"]
+    assert big.size == (srv.REFERENCE_LONG_EDGE, 512)
+    assert small.size == (64, 32)
+
+
+def test_more_references_than_the_model_takes_are_refused(server):
+    most = srv.ASSEMBLIES[DRAWER].most_references
+    response = draw(server, references=[a_png()] * (most + 1))
+    assert response.status_code == 400
+    assert f"at most {most}" in response.json()["error"]
+    assert server.pipe.calls == []
+
+
+@pytest.mark.parametrize("value", [[], "a picture", {"a": 1}])
+def test_references_that_are_not_a_list_of_pictures_are_refused(server, value):
+    response = draw(server, references=value)
+    assert response.status_code == 400
+    assert "references" in response.json()["error"]
+
+
+def test_something_in_the_list_that_is_not_a_picture_is_refused(server):
+    response = draw(server, references=[a_png(), "not base64!!"])
+    assert response.status_code == 400
+    assert "image" in response.json()["error"]
+    assert server.pipe.calls == []
+
+
+def test_a_picture_to_redraw_and_references_together_are_refused(server):
+    response = draw(server, image=a_png(), references=[a_png()])
+    assert response.status_code == 400
+    assert "not both" in response.json()["error"]
+
+
+def test_a_negative_prompt_is_refused_rather_than_ignored(server):
+    response = draw(server, references=[a_png()], negativePrompt="blurry")
+    assert response.status_code == 400
+    assert "negative" in response.json()["error"]
+
+
+def test_the_openai_route_carries_the_references_and_says_how_many(server):
+    response = server.image(references=[a_png(), a_png()], size="1536x1024")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["data"][0]["b64_json"]
+    assert body["references"] == 2
+    assert len(server.pipe.calls[0]["image"]) == 2
+    assert server.loads == [(DRAWER, True)]
+
+
+def test_a_plain_picture_on_the_openai_route_says_none(server):
+    body = server.image().json()
+    assert body["references"] == 0
+
+
+def test_an_entry_with_no_model_for_references_says_so(server, monkeypatch):
+    monkeypatch.setattr(srv, "WITH_REFERENCES", {})
+    assert draw(server, references=[a_png()]).status_code == 400
+    openai = server.image(references=[a_png()])
+    assert openai.status_code == 422
+    assert "reference" in openai.json()["error"]["message"]
+
+
+def test_the_next_plain_picture_puts_the_plain_model_back(server):
+    draw(server, references=[a_png()])
+    draw(server)
+    assert [model for model, _ in server.loads] == [DRAWER, "zimage-turbo"]
+
+
+def test_health_says_which_model_draws_with_references(server):
+    body = server.get("/health").json()
+    assert body["withReferences"] == {"zimage-turbo": DRAWER, DRAWER: DRAWER}
+    assert body["alsoDraws"] == [DRAWER]
+
+
+# --- Qwen-Image-Edit named for a picture itself: one model, one style --------
+#
+# It only ever draws from pictures. Named as the model, it draws a prompt
+# alone on a blank canvas, a photograph shown as Picture 1, and references as
+# they are, so a whole video is drawn by it and the card never swaps models.
+
+
+def qwen(server, **body):
+    body.setdefault("model", DRAWER)
+    body.setdefault("prompt", "a clock shop at night")
+    body.setdefault("size", "1536x864")
+    return server.post("/generate", **body)
+
+
+def test_a_prompt_alone_is_painted_on_a_blank_canvas(server):
+    body = qwen(server).json()
+    call = server.pipe.calls[0]
+    [canvas] = call["image"]
+    assert canvas.size == (1536, 864)
+    assert canvas.getpixel((0, 0)) == srv.CANVAS_GREY
+    assert call["prompt"] == ("Picture 1 is only a blank canvas: keep nothing from it. "
+                              "Paint over all of it this new picture: a clock shop at night.")
+    assert call["true_cfg_scale"] == 1.0 and call["num_inference_steps"] == 4
+    assert (body["canvas"], body["references"], body["drawnBy"]) == (True, 0, DRAWER)
+    assert server.loads == [(DRAWER, True)]
+
+
+def test_the_openai_route_takes_it_by_name(server):
+    response = server.image(model=DRAWER, size="1024x1536")
+    assert response.status_code == 200, response.text
+    assert server.pipe.calls[0]["image"][0].size == (864, 1536)
+    assert response.json()["references"] == 0
+
+
+def test_references_are_drawn_with_as_they_are(server):
+    body = qwen(server, references=[a_png(), a_png()]).json()
+    call = server.pipe.calls[0]
+    assert len(call["image"]) == 2
+    assert call["prompt"] == "a clock shop at night"
+    assert (body["canvas"], body["references"]) == (False, 2)
+
+
+def test_a_whole_video_is_drawn_without_swapping_models(server):
+    qwen(server)
+    qwen(server, references=[a_png()])
+    qwen(server, image=a_png(), follow="picture")
+    assert server.loads == [(DRAWER, True)]
+
+
+@pytest.mark.parametrize("asked, said", [
+    ({"follow": "picture", "prompt": "Redraw this exact image in this style: ink."},
+     "Redraw this exact image in this style: ink."),
+    ({"follow": "outlines"},
+     "Redraw Picture 1 as a new picture, keeping its composition and the shape and "
+     "position of everything in it: a clock shop at night."),
+    ({"strength": 0.55},
+     "Redraw Picture 1 as this picture, keeping its subject, composition and "
+     "framing: a clock shop at night."),
+    ({},
+     "Draw this picture, using Picture 1 only as a loose guide to its subject and "
+     "composition: a clock shop at night."),
+    ({"strength": 0.95},
+     "Draw this picture, using Picture 1 only as a loose guide to its subject and "
+     "composition: a clock shop at night."),
+])
+def test_a_photograph_is_shown_as_picture_one_with_what_to_do(server, asked, said):
+    photo = a_png(colour=(1, 2, 3))
+    body = qwen(server, image=photo, **asked).json()
+    call = server.pipe.calls[0]
+    assert [picture.getpixel((0, 0)) for picture in call["image"]] == [(1, 2, 3)]
+    assert call["prompt"] == said
+    assert "strength" not in call and "control_image" not in call
+    assert (body["fromImage"], body["canvas"], body["references"]) == (True, False, 0)
+
+
+def test_the_openai_route_lets_it_redraw_a_photograph(server):
+    response = server.image(model=DRAWER, image=a_png(), follow="outlines")
+    assert response.status_code == 200, response.text
+    assert server.pipe.calls[0]["prompt"].startswith("Redraw Picture 1")
+
+
+def test_a_way_to_follow_it_does_not_know_is_refused(server):
+    response = qwen(server, image=a_png(), follow="sideways")
+    assert response.status_code == 400
+    assert "follow" in response.json()["error"]
+
+
+def test_a_negative_prompt_is_refused_on_the_canvas_too(server):
+    response = qwen(server, negativePrompt="blurry")
+    assert response.status_code == 400
+    assert "negative" in response.json()["error"]
+
+
+def test_zimage_is_untouched_by_it(server):
+    body = draw(server).json()
+    call = server.pipe.calls[0]
+    assert "image" not in call and "true_cfg_scale" not in call
+    assert (body["canvas"], body["drawnBy"]) == (False, "zimage-turbo")
+
+
+def test_get_models_is_unchanged_by_it(server):
+    """Its other reader compares the list field by field."""
+    ids = [entry["id"] for entry in server.get("/models").json()["models"]]
+    assert ids == ["zimage-turbo"]
+
+
+def test_the_assembly_names_what_it_is_missing_before_reading_anything(monkeypatch):
+    import types
+
+    fake = types.ModuleType("diffusers")
+    fake.__version__ = "0.41.0+stand-in"
+    for name in ("QwenImageEditPlusPipeline", "QwenImageTransformer2DModel",
+                 "GGUFQuantizationConfig", "FlowMatchEulerDiscreteScheduler"):
+        setattr(fake, name, object)
+    transformers = types.ModuleType("transformers")
+    transformers.__version__ = "5.0.0"
+    transformers.Qwen2_5_VLForConditionalGeneration = object
+    monkeypatch.setitem(sys.modules, "diffusers", fake)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    import importlib.util as util
+
+    real = util.find_spec
+    there = {"gguf": None, "peft": object(), "torchvision": object(), "bitsandbytes": None}
+    monkeypatch.setattr(
+        util, "find_spec",
+        lambda name, *a, **k: there[name] if name in there else real(name, *a, **k),
+    )
+    spec = srv.WITH_REFERENCES["zimage-turbo"]
+    with pytest.raises(RuntimeError, match="gguf, bitsandbytes") as raised:
+        srv.assemble(spec, srv.ASSEMBLIES[spec.id])
+    assert "requirements-references.txt" in str(raised.value)
 
 
 # --- the commit charge is kept while the weights are on the card -------------

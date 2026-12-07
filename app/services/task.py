@@ -391,6 +391,10 @@ def reviews_prompts_first(params, app_config=None) -> bool:
     if getattr(params, "scene_plan", None):
         # 外面写好的分镜：场景要照它摆，照片要在开画之前挑。
         return True
+    if getattr(params, "consistent_cast", False):
+        # The cast is approved before anything is drawn, so the run has to
+        # stop where nothing has been.
+        return True
     settings = config.ui if app_config is None else app_config
     value = settings.get("review_prompts_before_images")
     if value is None:
@@ -2736,7 +2740,11 @@ def _find_scenes_for_photos(task_id: str, params) -> None:
     时会补算，那时没算成才报错（见 ``scene_editor.photo_candidates``）。
     """
     # 这里才导入：scene_editor 自己要导入这个模块。
-    from app.services import scene_editor
+    from app.services import cast, scene_editor
+
+    # Who and what comes back in the pictures, from the plan or the language
+    # model, while the scenes are new. Never stops the video.
+    cast.after_scenes(task_id, params)
 
     planned = getattr(params, "scene_plan", None)
     if planned:

@@ -213,6 +213,15 @@ class VideoParams(BaseModel):
     # A scene plan written outside the app: each scene's narration and, for
     # the scenes drawn from a photo, what to look for.
     scene_plan: Optional[List[dict]] = None
+    # Keep the same people, places and things in every picture: when the
+    # scenes are cut, the language model lists who and what comes back
+    # (``app/services/cast.py``), each gets a picture the user approves, and
+    # the scenes that show them are drawn with those pictures. The run stops
+    # before drawing, since nothing is drawn before the cast is approved.
+    consistent_cast: bool = False
+    # The cast a scene plan named itself: ``[{"id", "kind", "name", "look"}]``.
+    # Its scenes say which of them they show.
+    cast_plan: Optional[List[dict]] = None
 
     # 一张图最多停多久（秒）。
     #
@@ -894,6 +903,57 @@ class ScenePhotoPickRequest(BaseModel):
     frame: Optional[PhotoFrame] = None
 
 
+class CastMemberRequest(BaseModel):
+    """A new member of a video's cast (``app/services/cast.py``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(default="character", pattern="^(character|place|thing)$")
+    name: str = Field(..., min_length=1, max_length=60)
+    description: str = Field(default="", max_length=700)
+
+
+class CastMemberUpdateRequest(BaseModel):
+    """What changes about a member of the cast; what is left out stays."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Optional[str] = Field(default=None, pattern="^(character|place|thing)$")
+    name: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    description: Optional[str] = Field(default=None, max_length=700)
+
+
+class CastDrawRequest(BaseModel):
+    """Draw a member's picture from its description, or with ``instruction``
+    change the picture it has ("make her hair grey")."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    instruction: str = Field(default="", max_length=400)
+
+
+class CastApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    approved: bool = True
+
+
+class CastPictureRequest(BaseModel):
+    """Go back to one of the pictures a member had before."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: str = Field(..., min_length=1, max_length=80)
+
+
+class SceneCastRequest(BaseModel):
+    """Which members of the cast a scene shows, in order (at most three)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cast: List[str] = Field(default_factory=list, max_length=12)
+
+
 class ScenePromptSuggestRequest(BaseModel):
     """用一句短话，让模型把这一段的画面提示词写完整。
 
@@ -949,6 +1009,7 @@ class NewVideoRequest(BaseModel):
     max_image_scene_duration: Optional[float] = Field(default=None, ge=0, le=60)
     align_terms_to_narration: Optional[bool] = None
     review_prompts: Optional[bool] = None
+    consistent_cast: Optional[bool] = None
     video_concat_mode: Optional[str] = Field(default=None, max_length=20)
     match_materials_to_script: Optional[bool] = None
     video_transition_mode: Optional[str] = Field(default=None, max_length=20)

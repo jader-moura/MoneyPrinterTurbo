@@ -45,7 +45,7 @@ from app.models.schema import (
     VideoParams,
     VideoTransitionMode,
 )
-from app.services import llm, material, picture_shelf, reference_image
+from app.services import cast, llm, material, picture_shelf, reference_image
 from app.services import edit_history, scene_manifest, scene_plan, task_artifacts, timeline
 from app.services import bgm, finishing, transition_sound, voice
 from app.services.utils import ass_subtitles
@@ -207,11 +207,16 @@ def check_regenerate(
     keyword: str | None = None,
     image_style: str | None = None,
     drawing: bool = True,
+    with_cast: bool = True,
 ) -> dict:
     """能不能重生成这一段；能的话返回执行它需要的东西。
 
     ``drawing=False`` is a photo used as it is: nothing is drawn, so the
     graphics card, the picture source, the prompt and the style do not matter.
+
+    ``with_cast`` is a scene drawn with the pictures of the cast members it
+    shows, which is how every scene that shows some is drawn unless it is
+    drawn from a photo instead. Their pictures must all be approved.
 
     为排队而拆出来的：这些失败改请求才能解决（任务在渲染中、下标越界、这个
     素材源不按关键词出图、风格 id 不认识），所以必须在**排队的那一刻**就说，
@@ -245,6 +250,9 @@ def check_regenerate(
             f"video source {source!r} does not generate materials from keywords; "
             "replace this scene with your own file instead"
         )
+    if with_cast:
+        # Said now, not when the queue reaches it minutes later.
+        cast.require_ready_for(task_id, scene)
     if not term:
         term = suggested_keyword(task_id, position)
     if not term:
@@ -979,6 +987,13 @@ def regenerate_material(
             style = str(image_style).strip()
         # 身份，不是文件名：占位场景还没有文件。
         anchor = str(expect_scene or "") or scene_manifest.scene_id(scene)
+        # The pictures of the cast members this scene shows, which it is drawn
+        # with unless it is drawn from a photo. Read when the picture is drawn,
+        # not when it was queued: the pictures approved by then are the cast.
+        # A member whose approval was taken back meanwhile stops it here.
+        cast_references = (
+            cast.references_for(task_id, scene) if reference is None else []
+        )
 
     # 出图在锁外面。本机一张图要几分钟，拿着锁出图等于这几分钟里这个任务
     # 什么都改不了。
@@ -1016,6 +1031,7 @@ def regenerate_material(
             reference=reference,
             strength=kept,
             follow=follow,
+            cast_references=cast_references,
         )
     # 照着画的那张照片留一份（锁外面：只是写一个文件）。
     used_photo = keep_used_photo(task_id, reference) if reference is not None else ""
@@ -1229,6 +1245,7 @@ def _produce_material(
     reference: Any = None,
     strength: float | None = None,
     follow: str = "",
+    cast_references: list | None = None,
 ) -> tuple[str, str]:
     """按关键词取一份素材，返回 ``(文件路径, 素材源)``。
 
@@ -1263,6 +1280,9 @@ def _produce_material(
         if follow:
             starting_from.pop("reference_strength", None)
             starting_from["reference_follow"] = follow
+    if cast_references:
+        # Only in the request when there are some, like the photo above.
+        starting_from["cast_references"] = list(cast_references)
     logger.info(
         f"generating {what} of task {task_id} "
         f"from source {source!r} with keyword {term!r}"
@@ -1270,6 +1290,12 @@ def _produce_material(
             f", starting from a {reference.width}x{reference.height} photo "
             f"found with {reference.query!r}"
             if reference is not None
+            else ""
+        )
+        + (
+            ", with the cast: "
+            + ", ".join(str(one.get("name")) for one in cast_references)
+            if cast_references
             else ""
         )
     )
@@ -2520,6 +2546,10 @@ def describe(task_id: str, endpoint: str = "", *, with_timing: bool = False) -> 
     payload["photo_scene_percent"] = int(
         getattr(params, "photo_scene_percent", 0) or 0
     )
+    # The cast and who of it each scene shows: the "draw the pictures" banner
+    # waits for it to be approved, and a scene's panel lists its members.
+    # Without asking the image server, which ``GET .../cast`` does.
+    payload["cast"] = cast.describe(task_id, endpoint, check=False)
     # 这条片子出片前的任务没有记过画风（这个字段比它们新），那时唯一能说的
     # 就是"按设置来"。界面要分得清这两种情况，否则对一个老任务说"和这条片子
     # 一样"等于撒谎——它用的其实是设置里现在那个风格。

@@ -69,7 +69,8 @@ const ui = {
   cutPreview: el("cut-preview"),
   approve: el("approve"), approveCount: el("approve-count"),
   approveNote: el("approve-note"), approveDraw: el("approve-draw"),
-  approveOne: el("approve-one"),
+  approveOne: el("approve-one"), approveCast: el("approve-cast"),
+  castToggle: el("cast-toggle"),
   libraryToggle: el("library-toggle"), library: el("library"),
   libraryGrid: el("library-grid"), libraryCount: el("library-count"),
   libraryClose: el("library-close"), libraryMore: el("library-more"),
@@ -429,6 +430,8 @@ async function refresh() {
     say("");
   }
   draw();
+  // The cast came with the timeline: its window, when open, shows it again.
+  castRefreshed();
   // 旁白可能刚重录过，导演项的位置跟着旁白走：重新问一次。
   loadDirection();
 }
@@ -782,7 +785,9 @@ function drawQueue() {
   const summary = running
     ? (running.kind === "narration"
       ? `Recording narration line ${running.line + 1} again`
-      : `Regenerating scene ${running.index + 1}`) + ` · ${fmt(running.elapsed)}`
+      : running.kind === "cast_find" ? "Finding the cast"
+        : running.kind === "cast" ? `Drawing ${running.keyword} for the cast`
+          : `Regenerating scene ${running.index + 1}`) + ` · ${fmt(running.elapsed)}`
       + (waiting ? ` · ${waiting} waiting` : "")
       + (writingNote ? ` · ${writingNote}` : "")
     : waiting
@@ -820,14 +825,19 @@ function drawQueue() {
 
     const label = document.createElement("span");
     label.className = "queue-label";
-    const term = job.keyword ? ` · ${job.keyword}` : "";
+    // A member of the cast, or the cast being found (editor-cast.js): not a
+    // scene, and the keyword is the member's name, already in ``where``.
+    const ofCast = job.kind === "cast" || job.kind === "cast_find";
+    const term = job.keyword && !ofCast ? ` · ${job.keyword}` : "";
     // 这一行说的是哪一段。按现在的位置说，所以重排之后它跟着那张图走。
     // 那一段已经不在时间线上了（被删了）就别报一个编号——报出来的一定是
     // 别人的编号。
     const voiced = job.kind === "narration";
-    const at = voiced ? null : jobScene(job);
+    const at = voiced || ofCast ? null : jobScene(job);
     const where = voiced ? `Narration line ${job.line + 1}`
-      : at === null ? "A deleted scene" : `Scene ${at + 1}`;
+      : job.kind === "cast_find" ? "The cast"
+        : ofCast ? `Cast: ${job.keyword}`
+          : at === null ? "A deleted scene" : `Scene ${at + 1}`;
     // 照着照片画的那条路：搜什么词、照片来自哪个网站，都得写在这一行上。
     // 不写的话用户没法知道那张图是照着什么画的，而这正是他要能回答的问题。
     const photo = job.from_photo
@@ -845,7 +855,21 @@ function drawQueue() {
     // 所以这一行要分得出来是哪一种，否则"正在出图"会盖在一个根本没在出图
     // 的活上。
     const writingOne = job.kind === "prompt";
-    if (voiced) {
+    if (ofCast) {
+      const reason = String(job.error || "unknown error").replace(/\s+/g, " ").trim();
+      const finding = job.kind === "cast_find";
+      label.textContent = `${where} · ` + (
+        job.state === "running"
+          ? (finding ? "finding who and what comes back"
+            : job.direction ? "changing the picture" : "drawing") + ` ${fmt(job.elapsed)}`
+          : job.state === "queued"
+            ? "waiting" + (job.position > 1 ? ` (${job.position - 1} ahead)` : " (next)")
+            : job.state === "done"
+              ? (finding ? job.prompt || "found"
+                : `drawn in ${fmt(job.elapsed)} — approve it in the Cast window`)
+              : `failed: ${reason}`);
+      if (job.state === "failed") label.title = String(job.error || "");
+    } else if (voiced) {
       const reason = String(job.error || "unknown error").replace(/\s+/g, " ").trim();
       const by = Number(job.added) || 0;
       label.textContent = `${where}${term} · ` + (
@@ -901,6 +925,10 @@ function drawQueue() {
     label.addEventListener("click", () => {
       // 跳走之前先把框里没存的那一笔存掉。
       savePromptEdit();
+      if (ofCast) {
+        openCast();
+        return;
+      }
       if (voiced) {
         if (!((state.data && state.data.narration_segments) || [])[job.line]) return;
         state.line = job.line;
@@ -948,6 +976,24 @@ function drawApprove() {
     return;
   }
   ui.approve.hidden = false;
+
+  // The cast first (editor-cast.js). Nothing is drawn before every member of
+  // it is approved — the server refuses, too — so until then the banner says
+  // that, and "Draw the pictures" waits.
+  const gate = castGate();
+  ui.approveCast.hidden = !castOffered() || !(castData().members || []).length;
+  ui.approveCast.classList.toggle("primary", !!gate);
+  ui.approveCast.textContent = gate ? "Open the cast" : "The cast";
+  if (gate) {
+    ui.approveCount.textContent = gate.count;
+    ui.approveNote.textContent = gate.note;
+    ui.approveOne.hidden = true;
+    ui.approveDraw.disabled = true;
+    ui.approveDraw.title = "Approve every member of the cast first";
+    ui.approveDraw.textContent = "Draw the pictures";
+    return;
+  }
+  ui.approveDraw.title = "";
 
   const queued = (state.queue.jobs || []).filter(
     (job) => job.kind !== "narration"
@@ -1015,6 +1061,10 @@ ui.approveOne.addEventListener("click", async () => {
   draw();
   await queueRegeneration(sample.index, null, null);
 });
+
+ui.approveCast.addEventListener("click", openCast);
+ui.castToggle.addEventListener("click", openCast);
+setUpCast();
 
 ui.approveDraw.addEventListener("click", async () => {
   if (state.busy) return;
@@ -1240,6 +1290,9 @@ function draw() {
   ui.subsToggle.disabled = !state.data;
   ui.effectsToggle.disabled = !state.data;
   ui.publishToggle.disabled = !state.data;
+  // Only a video drawn by the local image server keeps a cast.
+  ui.castToggle.hidden = !castOffered();
+  ui.castToggle.disabled = !state.data;
   ui.placeholder.hidden = ready;
   ui.playhead.hidden = !ready;
   ui.frame.classList.toggle("ready", ready);
@@ -5622,6 +5675,11 @@ function drawInspector() {
   });
   drawBox.appendChild(regenerate);
   ui.inspBody.appendChild(drawBox);
+  // Who of the cast this picture shows, drawn with their pictures
+  // (editor-cast.js). Only where the cast can be drawn.
+  if (isGenerated(scene) && castOffered()) {
+    ui.inspBody.appendChild(castBox(scene));
+  }
 
   // 第二条画法：先去网上搜一张真实照片，再照着它画。
   //

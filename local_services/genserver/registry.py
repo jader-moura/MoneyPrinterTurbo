@@ -234,6 +234,164 @@ FLUX2_KLEIN = ModelSpec(
 EDITORS: Dict[str, ModelSpec] = {ZIMAGE_TURBO.id: FLUX2_KLEIN}
 
 
+@dataclass(frozen=True)
+class Assembly:
+    """How a model too big for the card is put together from smaller parts.
+
+    `from_pretrained` on the repo would read every part at full size, and for
+    Qwen-Image-Edit that is a 40.9 GB transformer and a 16.6 GB text encoder:
+    neither fits a 16 GB card on its own, and together they do not fit in a
+    32 GB machine. So the transformer comes from a GGUF file, the text encoder
+    is quantized to 4 bits as it loads, and the step count comes from a
+    distillation LoRA. Everything else (VAE, tokenizer, processor) is the
+    repo's own.
+
+    Kept out of `ModelSpec` for the reason `OutlineSpec` is.
+    """
+
+    transformer_class: str
+    """A `diffusers` class with `from_single_file` and a GGUF mapping."""
+
+    transformer_repo: str
+    transformer_file: str
+    """The GGUF the transformer is read from: one file, fetched on first use."""
+
+    text_encoder_class: str
+    """A `transformers` class, loaded from the repo's `text_encoder` folder."""
+
+    text_encoder_bits: int
+    """4 quantizes it with bitsandbytes (NF4) on the way in; 0 leaves it alone."""
+
+    lora_repo: str
+    lora_file: str
+    """The distillation that makes `ModelSpec.steps` enough. Empty for none."""
+
+    scheduler: dict
+    """The scheduler config the LoRA was distilled with, not the repo's."""
+
+    most_references: int
+    """How many reference pictures one request may carry."""
+
+    canvas: bool = False
+    """It only ever draws from pictures, so a prompt alone is painted onto a
+    blank canvas shown to it as Picture 1, and a photograph to redraw is shown
+    to it as Picture 1 with an instruction (it has no img2img, outlines or
+    editor of its own). Measured with Qwen-Image-Edit-2511: told the canvas is
+    blank and to paint over all of it, it draws a full picture in the style
+    the prompt names, with nothing of the canvas left."""
+
+    blocks_on_card: int = 0
+    """How the pipeline shares the card. 0: a whole model at a time
+    (`enable_model_cpu_offload`). N: the transformer's blocks stream through
+    the card N at a time (diffusers group offloading), the way the video
+    worker runs Wan; the text encoder is on the card only while it reads.
+
+    Measured with Qwen-Image-Edit-2511 at Q4_K_M on an RTX 5060 Ti: offloaded
+    whole, the transformer and its LoRA are 13.7 GB on a 16 GB card the
+    desktop already uses 1.7 GB of, the activations for a picture and two
+    references do not fit beside them, the driver spills into shared memory,
+    and the first of four steps had not finished after two minutes.
+    """
+
+
+QWEN_EDIT_2511 = ModelSpec(
+    id="qwen-image-edit-2511",
+    repo="Qwen/Qwen-Image-Edit-2511",
+    # Verified against the diffusers in the interpreter that runs this server
+    # (0.41.0): `QwenImageEditPlusPipeline.__call__` takes `image` as a list
+    # and introduces each one to the text encoder as "Picture N:", so a prompt
+    # can say "the woman from Picture 1".
+    pipeline="QwenImageEditPlusPipeline",
+    emits="image",
+    # The Lightning LoRA's own count. Without it the model card asks for 40
+    # steps at true CFG 4, which on a 16 GB card spills into host memory and
+    # does not finish in twenty minutes.
+    steps=4,
+    # Not `guidance_scale`, which this model ignores: true CFG, and at 1 it is
+    # off, as the distillation wants.
+    guidance=1.0,
+    dtype="bfloat16",
+    sizes=list(ZIMAGE_TURBO.sizes),
+    granularity=16,
+    # The Q4_K_M transformer alone is 12.8 GB.
+    vram_floor_mb=13500,
+    license="Apache-2.0",
+    offload=True,
+    notes="20B as Q4_K_M GGUF, 4-step Lightning. Draws a new picture that keeps "
+          "the people, places and things in up to three reference pictures.",
+)
+
+ASSEMBLIES: Dict[str, Assembly] = {
+    QWEN_EDIT_2511.id: Assembly(
+        transformer_class="QwenImageTransformer2DModel",
+        # Q4_K_M: 12.84 GB. Q4_0 (11.85 GB) leaves more of the card for the
+        # reference pictures, Q3_K_M (9.92 GB) more still, at some cost in
+        # detail. GEN_QWEN_GGUF names another file of the same repo.
+        transformer_repo="unsloth/Qwen-Image-Edit-2511-GGUF",
+        transformer_file="qwen-image-edit-2511-Q4_K_M.gguf",
+        text_encoder_class="Qwen2_5_VLForConditionalGeneration",
+        text_encoder_bits=4,
+        lora_repo="lightx2v/Qwen-Image-Edit-2511-Lightning",
+        lora_file="Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+        # ModelTC's `generate_with_diffusers.py` for the Lightning LoRAs: a
+        # fixed shift of 3 (log 3 at both ends of the dynamic shift).
+        scheduler={
+            "base_image_seq_len": 256,
+            "base_shift": 1.0986122886681098,
+            "invert_sigmas": False,
+            "max_image_seq_len": 8192,
+            "max_shift": 1.0986122886681098,
+            "num_train_timesteps": 1000,
+            "shift": 1.0,
+            "shift_terminal": None,
+            "stochastic_sampling": False,
+            "time_shift_type": "exponential",
+            "use_beta_sigmas": False,
+            "use_dynamic_shifting": True,
+            "use_exponential_sigmas": False,
+            "use_karras_sigmas": False,
+        },
+        # The model card: "optimal performance with 1 to 3 input images". Each
+        # one also costs about as much of the card as the picture being drawn.
+        most_references=3,
+        # A third of its 60 blocks on the card at a time: about 4.5 GB, which
+        # leaves room for what a picture and three references need.
+        # GEN_QWEN_BLOCKS changes it.
+        blocks_on_card=20,
+        canvas=True,
+    ),
+}
+
+#: Which model draws a new picture *from reference pictures* for callers of
+#: each entry: the same person, place or thing in every scene of a video.
+#:
+#: Not an edit of one picture (`EDITORS`) and not a redraw of a photograph
+#: (`img2img`, `OUTLINES`): the references are shown to the model beside an
+#: empty canvas, and the prompt says what to draw with them. Not in
+#: `REGISTRY`, for the reason `EDITORS` is not; asking for it swaps the
+#: resident model out, like the editor.
+WITH_REFERENCES: Dict[str, ModelSpec] = {
+    ZIMAGE_TURBO.id: QWEN_EDIT_2511,
+    QWEN_EDIT_2511.id: QWEN_EDIT_2511,
+}
+
+#: Models a caller may name for any picture, beyond `REGISTRY` (kept out of it
+#: for the reason `EDITORS` is). Qwen-Image-Edit named this way draws every
+#: picture itself: a prompt alone on a blank canvas, a photograph as Picture 1,
+#: reference pictures as they are. A video drawn with it has one style
+#: throughout, and the card never swaps models in the middle of it.
+ALSO_DRAWS: Dict[str, ModelSpec] = {QWEN_EDIT_2511.id: QWEN_EDIT_2511}
+
+
+def drawable_spec(model_id: str) -> ModelSpec:
+    """The entry a picture may name: `REGISTRY`'s, or one of `ALSO_DRAWS`."""
+    spec = REGISTRY.get(model_id) or ALSO_DRAWS.get(model_id)
+    if spec is None:
+        known = ", ".join(sorted(set(REGISTRY) | set(ALSO_DRAWS))) or "none"
+        raise KeyError(f'No model "{model_id}" in the registry. Known: {known}.')
+    return spec
+
+
 def spec_for(model_id: str) -> ModelSpec:
     """The entry for `model_id`, or an error naming every id there is."""
     spec = REGISTRY.get(model_id)

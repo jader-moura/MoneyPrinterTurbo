@@ -485,7 +485,10 @@ class TestItAlwaysStopsForReview:
         assert new_video.stop_stage(params) == "subtitle"
 
     def test_the_form_can_skip_the_prompt_review_for_one_video(self, saved):
-        params = new_video.build_params({"video_subject": "cats"})
+        # Without a cast: one is approved before anything is drawn, so a video
+        # that keeps one always stops (test_cast.py).
+        params = new_video.build_params(
+            {"video_subject": "cats", "consistent_cast": False})
         assert new_video.stop_stage(params, review_prompts=False) == "materials"
 
     def test_stock_video_stops_at_the_materials_whatever_the_switch_says(
@@ -625,7 +628,7 @@ class TestOverHttp:
         with patch.object(editor, "create_task", side_effect=fake_create):
             got = client.post("/api/v1/new-video", json={
                 "video_subject": "cats", "image_style": "anime",
-                "review_prompts": False,
+                "review_prompts": False, "consistent_cast": False,
             })
         assert got.status_code == 200, got.text
         assert got.json()["data"]["task_id"] == started["task_id"]

@@ -37,6 +37,12 @@ from app.models.exception import HttpException
 from app.models.schema import (
     BackgroundMusicRequest,
     BackgroundMusicResponse,
+    CastApprovalRequest,
+    CastDrawRequest,
+    CastMemberRequest,
+    CastMemberUpdateRequest,
+    CastPictureRequest,
+    SceneCastRequest,
     CutSoundRequest,
     CacheCleanRequest,
     ConfirmRequest,
@@ -85,6 +91,7 @@ from app.models.schema import (
 )
 from app.controllers.manager.base_manager import TaskQueueFullError
 from app.services import bgm as bgm_service
+from app.services import cast as cast_service
 from app.services import transition_sound as transition_sound_service
 from app.services import app_settings
 from app.services import direction_items
@@ -1603,6 +1610,173 @@ def draw_pending_scenes(
     return utils.get_response(
         200, _handle(task_id, request_id, lambda: scene_regen_queue.enqueue_pending(task_id))
     )
+
+
+# --- the cast: who and what comes back, approved before the pictures ---------
+
+
+@router.get("/tasks/{task_id}/cast", summary="The video's cast, and whether it is approved")
+def get_cast(request: Request, task_id: str = Path(..., description="Task ID")):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: cast_service.describe(task_id, _endpoint()))
+    )
+
+
+@router.post("/tasks/{task_id}/cast", summary="Add a person, place or thing to the cast")
+def add_cast_member(
+    request: Request,
+    body: CastMemberRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(task_id, request_id, lambda: cast_service.add(
+        task_id, kind=body.kind, name=body.name, description=body.description)))
+
+
+@router.post(
+    "/tasks/{task_id}/cast/find",
+    summary="Queue the language model to find who and what comes back in the pictures",
+)
+def find_cast(request: Request, task_id: str = Path(..., description="Task ID")):
+    """Replaces the cast there is. Queued: it is the language model, on the
+    card the pictures are drawn on."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: scene_regen_queue.enqueue_cast_find(task_id))
+    )
+
+
+@router.get(
+    "/tasks/{task_id}/cast/pictures/{name}",
+    summary="One picture of a member of the cast",
+)
+def cast_picture(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    name: str = Path(..., max_length=80),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    path = _handle(task_id, request_id, lambda: cast_service.picture_path(task_id, name))
+    return FileResponse(path, media_type="image/png")
+
+
+@router.put("/tasks/{task_id}/cast/{member_id}", summary="Rename or describe a member of the cast")
+def update_cast_member(
+    request: Request,
+    body: CastMemberUpdateRequest,
+    task_id: str = Path(..., description="Task ID"),
+    member_id: str = Path(..., max_length=40),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(task_id, request_id, lambda: cast_service.update(
+        task_id, member_id, kind=body.kind, name=body.name, description=body.description)))
+
+
+@router.delete(
+    "/tasks/{task_id}/cast/{member_id}",
+    summary="Take a member out of the cast and out of every scene",
+)
+def remove_cast_member(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    member_id: str = Path(..., max_length=40),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: cast_service.remove(task_id, member_id))
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/cast/{member_id}/draw",
+    summary="Queue a member's picture: drawn from its description, or changed by an instruction",
+)
+def draw_cast_member(
+    request: Request,
+    body: CastDrawRequest,
+    task_id: str = Path(..., description="Task ID"),
+    member_id: str = Path(..., max_length=40),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: scene_regen_queue.enqueue_cast(task_id, member_id, body.instruction)))
+
+
+@router.post(
+    "/tasks/{task_id}/cast/{member_id}/upload",
+    summary="Use a picture of your own for a member of the cast",
+)
+def upload_cast_member(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    member_id: str = Path(..., max_length=40),
+    file: UploadFile = File(...),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    raw = file.file.read(reference_image.MAX_BYTES + 1)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: cast_service.keep_upload(task_id, member_id, raw, file.filename or "")))
+
+
+@router.put(
+    "/tasks/{task_id}/cast/{member_id}/approval",
+    summary="Approve a member's picture, or take the approval back",
+)
+def approve_cast_member(
+    request: Request,
+    body: CastApprovalRequest,
+    task_id: str = Path(..., description="Task ID"),
+    member_id: str = Path(..., max_length=40),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: cast_service.approve(task_id, member_id, body.approved)))
+
+
+@router.put(
+    "/tasks/{task_id}/cast/{member_id}/picture",
+    summary="Go back to a picture a member of the cast had before",
+)
+def earlier_cast_picture(
+    request: Request,
+    body: CastPictureRequest,
+    task_id: str = Path(..., description="Task ID"),
+    member_id: str = Path(..., max_length=40),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: cast_service.use_earlier(task_id, member_id, body.file)))
+
+
+@router.put(
+    "/tasks/{task_id}/scenes/{index}/cast",
+    summary="Which members of the cast a scene shows",
+)
+def set_scene_cast(
+    request: Request,
+    body: SceneCastRequest,
+    task_id: str = Path(..., description="Task ID"),
+    index: int = Path(..., ge=0, description="Scene index"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    _handle(task_id, request_id, lambda: cast_service.set_for_scene(task_id, index, body.cast))
+    return utils.get_response(200, _scene_payload(task_id, index))
 
 
 @router.get(

@@ -67,6 +67,23 @@ last event's scene when none is).
 ``timeline`` 是一条留在画面上的时间轴：从第一个日期到最后一个，念到哪件事，
 标记就挪到哪儿。它从一件事留到下一件事，直到写了 ``"timeline": "end"`` 的那
 一段念完（没有写的话，到最后一件事那一段念完）。
+
+A plan may name its **cast**: the people, places and things that come back in
+several scenes, so they look the same every time (``app/services/cast.py``).
+Each gets a picture the user approves before anything is drawn, and each
+scene says which of them its picture shows (at most three)::
+
+    {
+      "cast": [
+        {"id": "maria", "kind": "character", "name": "Maria",
+         "look": "a woman in her thirties, short black bob, green raincoat"},
+        {"id": "farmhouse", "kind": "place", "name": "the farmhouse",
+         "look": "a white two-storey 1950s farmhouse, red tin roof, porch"}
+      ],
+      "scenes": [
+        {"narration": "...", "prompt": "...", "cast": ["maria", "farmhouse"]}
+      ]
+    }
 """
 
 from __future__ import annotations
@@ -101,10 +118,85 @@ _STAT_FIGURE_CHARS = 16
 _STAT_CAPTION_CHARS = 48
 _TIMELINE_DATE_CHARS = 14
 _TIMELINE_LABEL_CHARS = 36
+#: What a member of the cast can be (``cast.KINDS``).
+CAST_KINDS = ("character", "place", "thing")
+#: The most members a cast has (``cast.MOST_MEMBERS``).
+MOST_CAST = 12
+#: The most members one scene shows: the picture is drawn with one reference
+#: picture for each, and the model takes three.
+MOST_CAST_PER_SCENE = 3
+_CAST_NAME_CHARS = 60
+_CAST_LOOK_CHARS = 700
+#: A member's id: it goes into file names and addresses. Any word will do,
+#: "all" or "find" included: the routes under ``/cast`` differ from a
+#: member's own by method or by length, never by the id alone.
+_CAST_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 
 
 class ScenePlanError(ValueError):
     """分镜读不懂，或者哪一段缺东西。说清楚是第几段、缺什么。"""
+
+
+def _cast_list(raw: Any) -> List[dict]:
+    """The plan's ``cast``: ``[{"id", "kind", "name", "look"}]``, checked."""
+    if raw in (None, []):
+        return []
+    if not isinstance(raw, list):
+        raise ScenePlanError(
+            '"cast" is a list of the people, places and things that come back')
+    if len(raw) > MOST_CAST:
+        raise ScenePlanError(
+            f"the cast has {len(raw)} members; the most is {MOST_CAST}")
+    found: List[dict] = []
+    for number, entry in enumerate(raw, start=1):
+        if not isinstance(entry, dict):
+            raise ScenePlanError(f"cast member {number} is not an object")
+        member_id = str(entry.get("id") or "").strip().lower()
+        if not _CAST_ID.fullmatch(member_id):
+            raise ScenePlanError(
+                f"cast member {number}: the id {entry.get('id')!r} must be short, "
+                'lower-case letters, digits and hyphens, like "maria"')
+        if any(one["id"] == member_id for one in found):
+            raise ScenePlanError(
+                f"cast member {number}: the id {member_id!r} is used twice")
+        kind = _words(entry.get("kind") or "character").lower()
+        if kind not in CAST_KINDS:
+            raise ScenePlanError(
+                f"cast member {number}: kind is {kind!r}; it is one of "
+                f"{', '.join(CAST_KINDS)}")
+        name = _words(entry.get("name"))[:_CAST_NAME_CHARS].strip()
+        look = _words(entry.get("look") or entry.get("description"))[:_CAST_LOOK_CHARS].strip()
+        if not name or not look:
+            raise ScenePlanError(
+                f"cast member {number} ({member_id}) needs a name and a look: what "
+                "it looks like, for the picture every scene is drawn with")
+        found.append({"id": member_id, "kind": kind, "name": name, "look": look})
+    return found
+
+
+def _scene_cast(entry: dict, number: int, known: set) -> List[str]:
+    raw = entry.get("cast")
+    if raw in (None, []):
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise ScenePlanError(
+            f'scene {number}: "cast" is a list of the cast ids its picture shows')
+    ids: List[str] = []
+    for one in raw:
+        member_id = _words(one).lower()
+        if member_id not in known:
+            raise ScenePlanError(
+                f"scene {number} shows {one!r}, who is not in the plan's cast"
+                + ("" if known else '; name them in "cast" at the top'))
+        if member_id not in ids:
+            ids.append(member_id)
+    if len(ids) > MOST_CAST_PER_SCENE:
+        raise ScenePlanError(
+            f"scene {number} shows {len(ids)} members of the cast; the most is "
+            f"{MOST_CAST_PER_SCENE}, one reference picture for each")
+    return ids
 
 
 def _lines(value: Any, number: int, what: str, first: str, second: str) -> dict:
@@ -589,6 +681,8 @@ def parse(text: str) -> dict:
         )
 
     default_url, whole = _top_recording(data)
+    plan_cast = _cast_list(data.get("cast"))
+    known_cast = {one["id"] for one in plan_cast}
     scenes: List[dict] = []
     for number, entry in enumerate(listed, start=1):
         if not isinstance(entry, dict):
@@ -645,8 +739,18 @@ def parse(text: str) -> dict:
                 f"scene {number} is both a map and drawn from a photo; it is one "
                 "or the other"
             )
+        shows = _scene_cast(entry, number, known_cast)
+        if shows and photo is not None:
+            raise ScenePlanError(
+                f"scene {number} is drawn from a photo and with the cast; it is "
+                "one or the other"
+            )
+        if shows and "map" in direction:
+            raise ScenePlanError(
+                f"scene {number} is a map, which shows nobody; take its \"cast\" off"
+            )
         scenes.append({"narration": narration, "prompt": prompt, "photo": photo,
-                       "direction": direction,
+                       "direction": direction, "cast": shows,
                        "recording": whole or _recording_of(
                            entry.get("recording"), f"scene {number}", default_url)})
     _title(data, scenes)
@@ -682,7 +786,7 @@ def parse(text: str) -> dict:
         )
     _check_recordings(scenes)
     return {"subject": _words(data.get("subject")), "scenes": scenes,
-            "look": look(data)}
+            "look": look(data), "cast": plan_cast}
 
 
 def _recording_of(raw: Any, where: str, default_url: str = "") -> Optional[dict]:
@@ -880,6 +984,8 @@ def stored(plan: dict) -> List[dict]:
         one = {"narration": scene["narration"], "photo": scene["photo"]}
         if scene.get("direction"):
             one["direction"] = dict(scene["direction"])
+        if scene.get("cast"):
+            one["cast"] = list(scene["cast"])
         if scene.get("recording"):
             one["recording"] = dict(scene["recording"])
         kept.append(one)
@@ -1202,6 +1308,14 @@ def report(plan: dict) -> str:
     ]
     if plan.get("look"):
         lines.append(f"look: {plan['look']} (the plan chooses the Finish)")
+    for member in plan.get("cast") or []:
+        shown = [at for at, scene in enumerate(scenes, start=1)
+                 if member["id"] in (scene.get("cast") or [])]
+        lines.append(
+            f"cast: {member['name']} ({member['kind']}) in "
+            + (f"scene{'' if len(shown) == 1 else 's'} {_runs(shown)}"
+               if shown else "no scene - no picture of it will ever be used")
+            + (" - only one scene, nothing has to match it" if len(shown) == 1 else ""))
     heard = recorded(scenes)
     if heard:
         lines.append(

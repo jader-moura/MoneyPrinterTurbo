@@ -85,6 +85,9 @@ IMAGE_SOURCES = tuple(image_style_model.IMAGE_STYLE_SOURCES)
 #: 每一张都是同一个画面按各个画风各画一遍，所以卡片之间比的只有画风。
 STYLE_SAMPLES = 3
 STILL_SOURCES = IMAGE_SOURCES + ("local",)
+#: The sources that can keep a cast: the local image server draws with
+#: reference pictures; nothing else here does.
+CAST_SOURCES = ("openai_image",)
 
 ASPECTS = (
     ("9:16", "Portrait 9:16"),
@@ -159,6 +162,9 @@ APP_FIELDS = (
 ADVANCED_FIELDS = frozenset({
     "image_motion", "one_picture_per_sentence", "max_image_scene_duration",
     "align_terms_to_narration", "review_prompts", "video_concat_mode",
+    # On by default, and the editor shows the cast before anything is drawn,
+    # so it needs no place on the first screen.
+    "consistent_cast",
     "match_materials_to_script", "video_transition_mode", "video_fit_mode",
     "video_clip_speed", "video_count",
     "voice_volume",
@@ -468,6 +474,7 @@ def form() -> dict:
         "confirm_charge": False,
         "local_materials": [],
         "review_prompts": bool(ui.get("review_prompts_before_images", True)),
+        "consistent_cast": bool(ui.get("consistent_cast", True)),
         "video_terms": "",
         "voice_mode": mode,
         "tts_server": server,
@@ -531,6 +538,12 @@ def form() -> dict:
             # 照片挑完，然后才开始排队出图。
             _field("photo_scene_percent", "Scenes drawn from photos you choose",
                    "select", show=drawn, options=_options(PHOTO_SHARES)),
+            # The cast is drawn by the local image server, which is the one
+            # that can draw with reference pictures.
+            _field("consistent_cast",
+                   "Keep the same people, places and things in every picture "
+                   "(you approve each one before the pictures are drawn)", "bool",
+                   show={"video_source": list(CAST_SOURCES)}),
             _field("finish_look", "Finish (colour, sound levels, fades)", "select",
                    options=[{"id": "", "label": "Off — the classic render"}] + [
                        {"id": look, "label": spec["label"]}
@@ -811,6 +824,12 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
     if terms:
         params["video_terms"] = terms
 
+    # Keeping a cast: as ticked, or as last time; only where it can be drawn.
+    keep_cast = chosen.get("consistent_cast")
+    if keep_cast is None:
+        keep_cast = bool(ui.get("consistent_cast", True))
+    params["consistent_cast"] = bool(keep_cast) and source in CAST_SOURCES
+
     plan_text = str(chosen.get("scene_plan") or "").strip()
     heard = everything_heard = False
     if plan_text:
@@ -839,6 +858,14 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
             # The plan was written for a look: it decides, not the form.
             params["finish_look"] = plan["look"]
         params["photo_scene_percent"] = scene_plan.photo_percent(params["scene_plan"])
+        if plan["cast"]:
+            if source not in CAST_SOURCES:
+                raise NewVideoError(
+                    "the scene plan names a cast, which only the local image "
+                    f"server can keep; choose {', '.join(CAST_SOURCES)}"
+                )
+            # The plan says who comes back: it decides, not the language model.
+            params["cast_plan"] = plan["cast"]
         played = scene_plan.recorded(plan["scenes"])
         heard = bool(played)
         everything_heard = len(played) == len(plan["scenes"])
@@ -924,6 +951,9 @@ def stop_stage(params, review_prompts: Optional[bool] = None) -> str:
     if getattr(params, "scene_plan", None):
         # 分镜里照着照片画的那几段，要在开画之前挑照片：一定先停下来。
         return "subtitle"
+    if getattr(params, "consistent_cast", False):
+        # The cast is approved before anything is drawn.
+        return "subtitle"
     wanted = tm.reviews_prompts_first(params) if review_prompts is None else review_prompts
     return "subtitle" if wanted else "materials"
 
@@ -963,6 +993,8 @@ def remember(choices: Mapping, params) -> None:
             ui["elevenlabs_music_prompt"] = dump["video_music_prompt"]
         if choices.get("review_prompts") is not None:
             ui["review_prompts_before_images"] = bool(choices["review_prompts"])
+        if choices.get("consistent_cast") is not None:
+            ui["consistent_cast"] = bool(choices["consistent_cast"])
 
         app = {name: dump[name] for name in APP_FIELDS}
         app["video_source"] = dump["video_source"]

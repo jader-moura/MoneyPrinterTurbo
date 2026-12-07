@@ -465,6 +465,154 @@ load it again and that is the path that segfaults, so it defaults to 0 and
 `scripts/start-local.sh` leaves it there. Stop and restart the process to
 reclaim the memory. See "The reload segfault" above.
 
+## Drawing with reference pictures (Qwen-Image-Edit-2511)
+
+Z-Image draws every picture from its prompt alone, so a woman described in two
+scenes comes out as two different women. The app's **cast**
+(`app/services/cast.py`) gives each recurring person, place or thing one
+approved picture, and every scene that shows them is drawn *with* those
+pictures, by a second model that keeps what it is shown:
+[Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511)
+(Apache-2.0).
+
+Both generate routes take the pictures as a list:
+
+```
+"references": [base64, ...]   one to three pictures; the prompt says what to draw with them
+```
+
+The pipeline introduces each one to the model as "Picture 1:", "Picture 2:"…,
+so a prompt names them that way ("Maria has exactly the face, hair, body and
+clothes of Picture 1"). The answer carries `"references": N`, the number it
+drew with. A client that sent some and finds no such field is talking to a
+server from before this, which would have drawn a plain picture: the app
+checks for it, and `/health` names the model under `withReferences`.
+
+`references` and `image` are different requests and are refused together:
+`image` is one picture to redraw (img2img, outlines, the editor); `references`
+are pictures to draw a new one with. A negative prompt is refused too, since
+the model runs distilled without guidance.
+
+It is declared in `registry.py` (`QWEN_EDIT_2511`, `WITH_REFERENCES`) outside
+`REGISTRY`, like the editor, and it is the resident model while it draws:
+asking for it swaps Z-Image out, and the next plain picture swaps it back. The
+app queues the scenes drawn with the cast last, together, so that happens once.
+
+### How it fits on a 16 GB card
+
+The repo itself is a 40.9 GB transformer and a 16.6 GB text encoder: neither
+fits the card, and together they do not fit a 32 GB machine. So `assemble()`
+puts it together from smaller parts (`ASSEMBLIES` in `registry.py`):
+
+| Part | From | In memory |
+| --- | --- | --- |
+| Transformer (20B) | `unsloth/Qwen-Image-Edit-2511-GGUF`, `qwen-image-edit-2511-Q4_K_M.gguf` | 12.8 GB, kept quantized |
+| Text encoder (Qwen2.5-VL 7B) | the repo's own, quantized to NF4 as it loads; its vision half left alone | about 6 GB |
+| VAE, tokenizer, processor | the repo's own | 0.25 GB |
+| 4 steps instead of 40 | `lightx2v/Qwen-Image-Edit-2511-Lightning`, the 4-step LoRA (Apache-2.0) | 0.85 GB |
+
+Even so, the usual CPU offload (a whole model on the card at a time) does not
+work: the transformer and its LoRA are 13.7 GB, the desktop holds 1.7 GB, and
+a picture with two references needs more than what is left. Measured: the
+driver spilled into shared memory and the first of four steps had not finished
+after two minutes. So the transformer **streams through the card** instead,
+20 of its 60 blocks at a time (diffusers group offloading, the way the video
+worker runs Wan), the text encoder is on the card only while it reads the
+prompt and the pictures, and the VAE stays there (`stream_the_transformer`,
+`blocks_on_card` in `registry.py`; `GEN_QWEN_BLOCKS` changes the 20).
+
+`GEN_QWEN_GGUF` names another file of the same GGUF repo, for instance
+`qwen-image-edit-2511-Q4_0.gguf` (11.85 GB, a little less detail) or
+`qwen-image-edit-2511-Q5_K_M.gguf` (15.4 GB, more host memory).
+
+### What it costs
+
+Measured on the RTX 5060 Ti (16 GB, 32 GB of RAM), 4 steps:
+
+| | |
+| --- | --- |
+| Putting it together (after Z-Image is dropped) | 54–85 s |
+| A 864x1536 picture with one reference | 65–67 s |
+| A 1536x864 picture with two references | 90–94 s (130 s for the first after a load) |
+| Peak VRAM | 7.5 GB |
+| Commit charge while resident | 21 GB loaded, 36 GB once it has drawn |
+| Dropping it again | back to 3 GB; the next Z-Image picture loads and draws as usual |
+
+Two model swaps per batch of scenes (Z-Image → Qwen → Z-Image) cost about
+three minutes, which is why the app draws the scenes with the cast together,
+after the others.
+
+### Every picture with Qwen
+
+Drawing the cast's scenes with Qwen and the rest with Z-Image gives a video in
+two styles, and Qwen's pictures are the better ones. So Qwen-Image-Edit can be
+named as the model itself (`ALSO_DRAWS` in `registry.py`), and then it draws
+everything:
+
+| The request | What Qwen is shown |
+| --- | --- |
+| a prompt alone (a scene, a cast member's picture, a thumbnail) | a blank mid-grey canvas as Picture 1, with "keep nothing from it, paint over all of it this new picture: …" |
+| `references` | the references, as above |
+| `image` with `follow: "picture"` | the photograph as Picture 1; the caller's prompt is already the instruction |
+| `image` with `follow: "outlines"` | the photograph, "keeping its composition and the shape and position of everything in it" |
+| `image` with `strength` up to 0.7 | the photograph, "keeping its subject, composition and framing" |
+| `image` with a higher `strength`, or none | the photograph "only as a loose guide" |
+
+It has no img2img, ControlNet or editor of its own, which is why a photograph
+is turned into an instruction here. The answer says `"canvas": true` for a
+picture drawn on the canvas. Measured: the canvas never shows in the picture,
+and the style is the prompt's, where Z-Image drew the same shop prompt as a
+photograph. A picture takes 65–70 s (one canvas or reference) instead of
+Z-Image's 35 s, but nothing is ever swapped, so a video's pictures come out
+in one style with no minutes lost to loading models in the middle of it.
+
+In MoneyPrinterTurbo:
+
+```toml
+[app]
+openai_image_model = "qwen-image-edit-2511"   # "zimage-turbo" to go back
+```
+
+`GET /v1/models` lists it (the native `GET /models` stays the registry, for
+its other reader), and `/health` names it under `alsoDraws`.
+
+### Setup
+
+Three packages beyond `requirements.txt`, installed **beside the server** with
+`--no-deps`, the way the video worker does it: the interpreter is shared with
+the video worker, and a pip that resolves dependencies can replace the
+Blackwell torch with one that cannot run on the card.
+
+```bash
+<genserver python> -m pip install --no-deps --target local_services/genserver/.deps \
+    -r local_services/genserver/requirements-references.txt
+# and torchvision, the build that matches the interpreter's torch, which only
+# PyTorch's own index has (for torch 2.11.0+cu128):
+<genserver python> -m pip install --no-deps --target local_services/genserver/.deps \
+    "torchvision==0.26.0+cu128" --index-url https://download.pytorch.org/whl/cu128
+```
+
+torchvision because transformers 5 builds Qwen2-VL's processor with a video
+half that will not load without it; without it the first picture fails with
+`Qwen2VLVideoProcessor requires the Torchvision library`.
+
+`server.py` puts `.deps` on its path at startup (after the interpreter's own
+packages, so nothing there shadows them). A server missing one of them says
+which before it reads any weights.
+
+The weights, about 31 GB, are fetched into the Hugging Face cache on the first
+picture drawn with references. To fetch them ahead of time:
+
+```python
+from huggingface_hub import hf_hub_download, snapshot_download
+snapshot_download("Qwen/Qwen-Image-Edit-2511", allow_patterns=[
+    "model_index.json", "processor/*", "scheduler/*", "tokenizer/*",
+    "text_encoder/*", "transformer/config.json", "vae/*"])
+hf_hub_download("unsloth/Qwen-Image-Edit-2511-GGUF", "qwen-image-edit-2511-Q4_K_M.gguf")
+hf_hub_download("lightx2v/Qwen-Image-Edit-2511-Lightning",
+                "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors")
+```
+
 ## Tests
 
 From the repo root, no GPU needed:

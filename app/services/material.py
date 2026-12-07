@@ -23,6 +23,7 @@ from moviepy.video.io.VideoFileClip import VideoFileClip
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.config import config
+from app.models import image_style as image_style_model
 from app.models.schema import ImageMotion, MaterialInfo, VideoAspect, VideoConcatMode
 from app.services import (
     codex_image,
@@ -1429,6 +1430,11 @@ OPENAI_IMAGE_MAX_PIXELS = 50_000_000
 OPENAI_IMAGE_RETRY_BACKOFF_SECONDS = (5, 15, 30)
 # 同步生成接口可能需要数十秒才返回图片，读超时给足余量。
 OPENAI_IMAGE_REQUEST_TIMEOUT = (30, 300)
+# A picture drawn with the cast's reference pictures goes to the local image
+# server, whose first such request also puts the reference model together.
+# Measured: 235 s from request to answer for the first scene with two
+# references (54-85 s to assemble, 130 s to draw), too close to 300.
+OPENAI_IMAGE_REFERENCES_TIMEOUT = (30, 900)
 # 图片已按张计费后的下载重试：优先重试原地址，而不是重新生成同一张图。
 OPENAI_IMAGE_MAX_DOWNLOAD_ATTEMPTS = 3
 OPENAI_IMAGE_DOWNLOAD_BACKOFF_SECONDS = 2
@@ -1490,7 +1496,9 @@ def _openai_image_size(video_aspect: VideoAspect) -> str:
     return OPENAI_IMAGE_DEFAULT_SIZES.get(VideoAspect(video_aspect), "1024x1024")
 
 
-def _openai_image_prompt(search_term: str, prompt_template: str = "") -> str:
+def _openai_image_prompt(
+    search_term: str, prompt_template: str = "", *, alone: bool = False
+) -> str:
     """
     把脚本关键词包装成最终提示词。
 
@@ -1508,16 +1516,27 @@ def _openai_image_prompt(search_term: str, prompt_template: str = "") -> str:
     ``prompt_template`` 不为空时优先于配置。任务自己记下的风格必须盖得过
     "现在"的全局设置：审片时重生成一张图跑在另一个进程里，那份配置可能
     早已不是出片时的那一份，用漫画风出的片子会补出一张油画。
+
+    A preset's sentences about what the picture shows (Claymation's water and
+    sky, ``ImageStyle.if_shown``) follow when the term mentions it, unless
+    ``alone``: one subject on a plain background, a cast member's picture.
     """
-    template = str(prompt_template or "").strip() or str(
-        config.app.get("openai_image_prompt_template", "") or ""
-    ).strip()
+    template = image_style_model.current_template(
+        str(prompt_template or "").strip()
+        or str(config.app.get("openai_image_prompt_template", "") or "").strip()
+    )
     if not template or "{term}" not in template:
         return search_term
+    # A template that goes on with a sentence after the term ("{term}.
+    # Claymation stop-motion style: ...") takes the term without its own full
+    # stop, or the prompt would read "... at sunset.. Claymation".
+    term = search_term.rstrip(" .") if "{term}." in template else search_term
     try:
-        return template.replace("{term}", search_term)
+        prompt = template.replace("{term}", term)
     except Exception:
         return search_term
+    shown = "" if alone else image_style_model.shown_sentences(template, search_term)
+    return f"{prompt.rstrip(' .')}. {shown}" if shown else prompt
 
 
 def _restyle_instruction(prompt_template: str = "") -> str:
@@ -1534,11 +1553,14 @@ def _restyle_instruction(prompt_template: str = "") -> str:
     so the sentence names only the style, taken from the style template with
     its ``{term}`` removed. The scene's own picture prompt is not used.
     """
-    template = str(prompt_template or "").strip() or str(
-        config.app.get("openai_image_prompt_template", "") or ""
-    ).strip()
+    template = image_style_model.current_template(
+        str(prompt_template or "").strip()
+        or str(config.app.get("openai_image_prompt_template", "") or "").strip()
+    )
     words = [part.strip() for part in template.replace("{term}", "").split(",")]
-    style = ", ".join(part for part in words if part)
+    # A template written as sentences ("{term}. Claymation stop-motion style:
+    # ...") leaves its full stop in front once the term is gone.
+    style = ", ".join(part for part in words if part).lstrip(" .,:;").rstrip(" .")
     if not style:
         raise ValueError(
             "there is no style to redraw the photo in: the image style template "
@@ -1548,6 +1570,65 @@ def _restyle_instruction(prompt_template: str = "") -> str:
         f"Redraw this exact image in this style: {style}. "
         "Keep the same composition, subjects and poses."
     )
+
+
+#: Per kind of cast member, what the reference model must keep from its picture.
+#: Accessories named: measured, "the face, hair, body and clothes" kept a coat
+#: and a haircut and dropped the round glasses.
+_KEPT_FROM_PICTURE = {
+    "character": "looks exactly as in Picture {n}: the same face, hair, glasses "
+                 "or other accessories, body and clothes",
+    "thing": "looks exactly as in Picture {n}: the same shape, colours, "
+             "materials and details",
+}
+
+
+def _with_references_prompt(prompt: str, references: list) -> str:
+    """What the model that draws with references is asked: the scene, with the
+    cast's pictures.
+
+    Qwen-Image-Edit is shown each picture as "Picture N:" ahead of the prompt,
+    so the prompt says who each one is, that this is a new picture and not a
+    copy of them, and that how they look comes from the pictures. The scene's
+    own prompt was written before the cast existed and may describe somebody
+    differently ("a young woman with red hair"); where the two disagree, the
+    pictures win. Not gendered: "Maria has exactly the face of Picture 1"
+    needs no pronoun.
+    """
+    who, kept = [], []
+    for number, one in enumerate(references, start=1):
+        name = str(one.get("name") or f"the one in Picture {number}")
+        kind = str(one.get("kind") or "character")
+        if kind == "place":
+            who.append(f"Picture {number} is {name}, a place.")
+            # Not "the same buildings": measured, a shop interior came back
+            # opening onto a street of buildings.
+            kept.append(
+                f"the scene takes place in {name}, which looks exactly as "
+                f"Picture {number} shows it"
+            )
+        else:
+            who.append(f"Picture {number} is {name}.")
+            kept.append(
+                f"{name} " + _KEPT_FROM_PICTURE.get(kind, _KEPT_FROM_PICTURE["thing"])
+                .format(n=number)
+            )
+    scene = str(prompt or "").strip().rstrip(".")
+    return (
+        " ".join(who)
+        + f" Draw a new picture of this scene, not a copy of the pictures: {scene}. "
+        + "In it, " + "; ".join(kept) + ". "
+        + "Where the words and the pictures disagree about how they look, follow "
+        "the pictures. Pose them, frame them and light them as the scene says."
+    )
+
+
+def _drew_with_references(response: Any, count: int) -> bool:
+    """Whether the image server says it drew with the ``count`` references it
+    was sent. The local image server says so (``references``); one from before
+    references existed drew a plain picture and says nothing."""
+    body = _response_json_safely(response)
+    return isinstance(body, dict) and body.get("references") == count
 
 
 def _response_json_safely(response: Any) -> Any:
@@ -1736,7 +1817,11 @@ def _request_openai_image(endpoint: str, payload: dict) -> tuple[bytes | None, s
                 headers=headers,
                 proxies=config.proxy,
                 verify=_get_tls_verify(),
-                timeout=OPENAI_IMAGE_REQUEST_TIMEOUT,
+                timeout=(
+                    OPENAI_IMAGE_REFERENCES_TIMEOUT
+                    if payload.get("references")
+                    else OPENAI_IMAGE_REQUEST_TIMEOUT
+                ),
                 allow_redirects=False,
             )
         except requests.exceptions.ConnectTimeout as e:
@@ -1774,6 +1859,19 @@ def _request_openai_image(endpoint: str, payload: dict) -> tuple[bytes | None, s
                 image_bytes, parse_error = _parse_openai_image_response(
                     response, api_key
                 )
+                sent = payload.get("references") or []
+                if image_bytes is not None and sent and not _drew_with_references(
+                    response, len(sent)
+                ):
+                    # A plain picture where the cast was asked for is the
+                    # failure this whole feature exists to prevent, and it
+                    # would look like success. Not retried: it will not change.
+                    return None, (
+                        "the image server drew a plain picture and ignored the "
+                        "reference pictures: it does not know them. It is not "
+                        "the local image server, or it was started before it "
+                        "could draw with references; start it again"
+                    )
                 if image_bytes is not None:
                     return image_bytes, ""
                 failure_detail = parse_error
@@ -1898,9 +1996,15 @@ def generate_images_openai(
     reference_image: str = "",
     reference_strength: float | None = None,
     reference_follow: str = "",
+    references: list | None = None,
 ) -> List[MaterialInfo]:
     """
     用 OpenAI 兼容文生图接口为一个脚本关键词生成一张图片并保存到本地。
+
+    ``references`` are the cast members this scene shows
+    (``cast.references_for``: ``{"name", "kind", "b64"}`` each). With them
+    the picture is drawn by the model that keeps what reference pictures show,
+    so the same people, places and things look the same in every scene.
 
     与 generate_videos_wavespeed 保持同一签名和空列表失败约定。图片没有
     原生时长，``duration`` 记录目标片段时长（秒），供按需下载流程核算
@@ -1942,6 +2046,14 @@ def generate_images_openai(
                 payload["prompt"] = _restyle_instruction(prompt_template)
         elif reference_strength is not None:
             payload["strength"] = float(reference_strength)
+    with_cast = [one for one in references or [] if str(one.get("b64") or "")]
+    if with_cast:
+        if starting_from:
+            raise ValueError(
+                "a picture is drawn from a photo or with the cast, not both"
+            )
+        payload["references"] = [one["b64"] for one in with_cast]
+        payload["prompt"] = _with_references_prompt(payload["prompt"], with_cast)
     logger.info(
         f"generating image via openai-compatible endpoint: model={model}, "
         f"term={search_term!r}, size={image_size}"
@@ -1949,6 +2061,11 @@ def generate_images_openai(
             f", from a reference photo ({len(starting_from) // 1024} KB, "
             f"strength={reference_strength})"
             if starting_from
+            else ""
+        )
+        + (
+            ", with the cast: " + ", ".join(str(one.get("name")) for one in with_cast)
+            if with_cast
             else ""
         )
     )
@@ -2408,6 +2525,7 @@ def _download_videos_openai_image_on_demand(
     reference_image: str = "",
     reference_strength: float | None = None,
     reference_follow: str = "",
+    cast_references: list | None = None,
 ) -> List[str]:
     """
     按脚本片段顺序逐张生成 OpenAI 兼容文生图素材，凑够所需总时长立即停止。
@@ -2497,6 +2615,16 @@ def _download_videos_openai_image_on_demand(
             generation_options["reference_strength"] = float(reference_strength)
         if str(reference_follow or "").strip():
             generation_options["reference_follow"] = str(reference_follow).strip()
+    # The cast's pictures, the same way: only the local image server draws
+    # with them, and a source that cannot must say so rather than draw a
+    # stranger where the scene's character should be.
+    if cast_references:
+        if provider != "openai_image":
+            raise ValueError(
+                f"video source {provider!r} cannot draw with the cast's pictures; "
+                f"only openai_image can"
+            )
+        generation_options["references"] = list(cast_references)
     if provider == "codex_image":
         try:
             codex_image_context = (
@@ -2925,9 +3053,14 @@ def download_videos(
     reference_image: str = "",
     reference_strength: float | None = None,
     reference_follow: str = "",
+    cast_references: list | None = None,
 ) -> List[str]:
     """
     搜索并下载覆盖配音时长所需的素材，返回本地文件路径。
+
+    ``cast_references`` are the pictures of the cast members one scene shows
+    (``cast.references_for``). Like ``reference_image`` they belong to a call
+    that draws one picture, from the editor.
 
     ``continue_unfinished`` 只有出片流水线的素材阶段会打开：它表示"这是
     把这条任务铺满旁白的那一趟，上一趟已经买下的画面接着用"。编辑器里
@@ -3063,9 +3196,15 @@ def download_videos(
             reference_image=str(reference_image or ""),
             reference_strength=reference_strength,
             reference_follow=str(reference_follow or ""),
+            cast_references=cast_references,
             **image_options,
         )
 
+    if cast_references:
+        raise ValueError(
+            f"video source {source!r} cannot draw with the cast's pictures; "
+            f"only openai_image can"
+        )
     if str(reference_image or "").strip():
         # 库存素材源是去库里搜一个现成文件，没有"照着这张重画"这回事。默默
         # 忽略底图会让用户以为那个按钮没用——而其实是源不对。
