@@ -21,6 +21,8 @@
 #
 # Chatterbox is only checked, never started here: it cannot drop its model, so
 # the app runs its container per narration and stops it straight after.
+# Docker may be closed: the app opens it for a narration, and closes it
+# again after a while without one.
 #
 # Whisper is a library, not a service: it loads inside the app when the
 # subtitle stage runs.
@@ -549,6 +551,11 @@ if [ -n "$CHATTERBOX_CONTAINER" ]; then
   if ! command -v docker >/dev/null 2>&1; then
     fail "[chatterbox] container is set but docker is not installed"
     FAILED=1
+  # Docker closed is fine, and saves the memory its machine holds: the app
+  # opens it when a narration is recorded. Asked with a time limit, because
+  # with Docker Desktop closed the docker command can wait for it.
+  elif ! timeout 15 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
+    ok "chatterbox    docker is closed; it is opened when a narration is recorded"
   elif docker inspect "$CHATTERBOX_CONTAINER" >/dev/null 2>&1; then
     ok "chatterbox    container $CHATTERBOX_CONTAINER (started per narration)"
   else

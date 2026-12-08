@@ -11,12 +11,20 @@ errors or as a stage that takes minutes instead of seconds.
 So the container only runs while a narration is being recorded. Stopping the
 process is the one release that cannot be half done.
 
+Docker itself need not be open either: Docker Desktop's machine holds
+memory of its own, and narration is the only thing here that uses it. When
+it is closed it is opened for the narration, and closed again once no
+narration has been recorded for a while (``[chatterbox] close_docker_after``,
+in seconds; 0 leaves it open). Only a Docker this app opened is closed: one
+the user opened is theirs.
+
 Nothing here runs unless ``[chatterbox] container`` names a container and
 ``[chatterbox] base_url`` points at this machine. A Chatterbox server run any
 other way is left alone, exactly as before.
 """
 
 import subprocess
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -30,6 +38,16 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 # The first start downloads them, which is what the long default is for.
 DEFAULT_START_TIMEOUT = 600
 POLL_SECONDS = 2
+# Docker Desktop takes a minute or two to open its machine.
+DOCKER_OPEN_TIMEOUT = 300
+# Long enough that a batch of lines recorded again one by one does not open
+# and close Docker between each.
+DEFAULT_CLOSE_DOCKER_AFTER = 300
+
+# Whether Docker was opened by this app, and the closing waiting to happen.
+_opened_docker = False
+_closing: "threading.Timer | None" = None
+_docker_lock = threading.Lock()
 
 
 def _container() -> str:
@@ -64,6 +82,86 @@ def _docker(*args: str, timeout: int = 120) -> bool:
     return True
 
 
+def docker_is_open() -> bool:
+    """Whether the Docker engine answers. Never waits long: with Docker
+    Desktop closed, the docker command may otherwise wait for it."""
+    try:
+        done = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True, text=True, timeout=15,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0 and bool(done.stdout.strip())
+
+
+def _open_docker() -> bool:
+    """Have the Docker engine up, opening Docker Desktop when it is closed."""
+    global _opened_docker
+    if docker_is_open():
+        return True
+    logger.info("docker is closed; opening Docker Desktop for the narration")
+    _docker("desktop", "start", "--timeout", str(DOCKER_OPEN_TIMEOUT),
+            timeout=DOCKER_OPEN_TIMEOUT + 30)
+    # Asked again rather than trusted: "start" can answer before the engine
+    # takes commands.
+    deadline = time.monotonic() + DOCKER_OPEN_TIMEOUT
+    while time.monotonic() < deadline:
+        if docker_is_open():
+            with _docker_lock:
+                _opened_docker = True
+            logger.info("docker is open")
+            return True
+        time.sleep(POLL_SECONDS)
+    logger.error(f"docker did not open within {DOCKER_OPEN_TIMEOUT}s; open Docker "
+                 "Desktop by hand, or record the narration with another voice")
+    return False
+
+
+def _close_after() -> float:
+    try:
+        return float(config.chatterbox.get("close_docker_after",
+                                           DEFAULT_CLOSE_DOCKER_AFTER))
+    except (TypeError, ValueError):
+        return float(DEFAULT_CLOSE_DOCKER_AFTER)
+
+
+def _close_docker() -> None:
+    """Close Docker Desktop, when this app opened it and nothing has been
+    recorded since this was planned."""
+    global _opened_docker, _closing
+    with _docker_lock:
+        if not _opened_docker:
+            return
+        _opened_docker = False
+        _closing = None
+    if _docker("desktop", "stop", "--detach", timeout=60):
+        logger.info("closed Docker Desktop: no narration for a while, and it was "
+                    "opened only for narration")
+
+
+def _plan_closing() -> None:
+    global _closing
+    wait = _close_after()
+    with _docker_lock:
+        if not _opened_docker or wait <= 0:
+            return
+        if _closing is not None:
+            _closing.cancel()
+        _closing = threading.Timer(wait, _close_docker)
+        _closing.daemon = True
+        _closing.start()
+
+
+def _keep_docker() -> None:
+    """A narration is starting: Docker stays open."""
+    global _closing
+    with _docker_lock:
+        if _closing is not None:
+            _closing.cancel()
+            _closing = None
+
+
 def _status() -> str:
     """What the server says of itself: "healthy", "initializing", "error", or
     "" when it does not answer at all."""
@@ -89,8 +187,13 @@ def ensure_running() -> bool:
     listening.
     """
     name = _container()
-    if not name or is_ready():
+    if not name:
         return True
+    _keep_docker()
+    if is_ready():
+        return True
+    if not _open_docker():
+        return False
 
     logger.info(f"starting the {name} container for the narration")
     if not _docker("start", name):
@@ -133,4 +236,5 @@ def release() -> bool:
         return False
     if stopped:
         logger.info(f"stopped {name}; the graphics card is free again")
+    _plan_closing()
     return stopped

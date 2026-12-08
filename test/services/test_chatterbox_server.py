@@ -12,6 +12,18 @@ from app.services import voice
 REAL_CONTAINER = server._container
 
 
+@pytest.fixture(autouse=True)
+def docker_open(monkeypatch):
+    """Docker is open unless a test says otherwise, and never asked for
+    real; no closing is left over from another test."""
+    monkeypatch.setattr(server, "docker_is_open", lambda: True)
+    monkeypatch.setattr(server, "_opened_docker", False)
+    monkeypatch.setattr(server, "_closing", None)
+    yield
+    if server._closing is not None:
+        server._closing.cancel()
+
+
 @pytest.fixture
 def chatterbox_config(monkeypatch):
     def use(**values):
@@ -177,3 +189,75 @@ def test_a_long_narration_is_one_request_per_piece(tmp_path):
     assert len(asked) == 1
     assert len(asked[0]) <= voice.CHATTERBOX_MAX_REQUEST_CHARS
     assert asked[0].endswith(".")
+
+
+class TestDockerMayBeClosed:
+    """Docker Desktop holds memory of its own and only narration uses it:
+    it may be closed, is opened for a narration and closed again after."""
+
+    @staticmethod
+    def _closed_until_opened(monkeypatch):
+        opened = []
+
+        def docker(*args, **kwargs):
+            if args[:2] == ("desktop", "start"):
+                opened.append(True)
+            return True
+
+        monkeypatch.setattr(server, "docker_is_open", lambda: bool(opened))
+        return docker
+
+    def test_a_closed_docker_is_opened_for_the_narration_and_closed_after(
+            self, chatterbox_config, monkeypatch):
+        chatterbox_config(base_url="http://127.0.0.1:4123/v1", container="box",
+                          close_docker_after=300)
+        docker = self._closed_until_opened(monkeypatch)
+        with patch.object(server, "_docker", side_effect=docker) as called,                 patch.object(server, "_status", side_effect=["", "healthy"]),                 patch.object(server.time, "sleep"):
+            assert server.ensure_running() is True
+            assert server.release() is True
+            started = [call.args[:2] for call in called.call_args_list]
+            assert started[:2] == [("desktop", "start"), ("start", "box")]
+            # Not closed straight away: the next line may be recorded soon.
+            assert ("desktop", "stop") not in started
+            assert server._closing is not None and server._closing.interval == 300
+            server._closing.cancel()
+            server._close_docker()
+            assert called.call_args_list[-1].args[:2] == ("desktop", "stop")
+        assert server._opened_docker is False
+
+    def test_a_narration_before_the_closing_keeps_docker_open(
+            self, chatterbox_config, monkeypatch):
+        chatterbox_config(base_url="http://127.0.0.1:4123/v1", container="box")
+        docker = self._closed_until_opened(monkeypatch)
+        with patch.object(server, "_docker", side_effect=docker),                 patch.object(server, "_status", side_effect=["", "healthy", "healthy"]),                 patch.object(server.time, "sleep"):
+            server.ensure_running()
+            server.release()
+            planned = server._closing
+            server.ensure_running()
+        assert planned.finished.is_set() and server._closing is None
+
+    def test_a_docker_the_user_opened_is_never_closed(self, chatterbox_config):
+        chatterbox_config(base_url="http://127.0.0.1:4123/v1", container="box")
+        with patch.object(server, "_docker", return_value=True) as docker,                 patch.object(server, "_status", side_effect=["", "healthy"]),                 patch.object(server.time, "sleep"):
+            server.ensure_running()
+            server.release()
+        assert server._closing is None
+        assert all(call.args[0] != "desktop" for call in docker.call_args_list)
+
+    def test_zero_leaves_it_open(self, chatterbox_config, monkeypatch):
+        chatterbox_config(base_url="http://127.0.0.1:4123/v1", container="box",
+                          close_docker_after=0)
+        docker = self._closed_until_opened(monkeypatch)
+        with patch.object(server, "_docker", side_effect=docker),                 patch.object(server, "_status", side_effect=["", "healthy"]),                 patch.object(server.time, "sleep"):
+            server.ensure_running()
+            server.release()
+        assert server._closing is None
+
+    def test_when_docker_does_not_open_nothing_is_started(
+            self, chatterbox_config, monkeypatch):
+        chatterbox_config(base_url="http://127.0.0.1:4123/v1", container="box")
+        monkeypatch.setattr(server, "docker_is_open", lambda: False)
+        monkeypatch.setattr(server, "DOCKER_OPEN_TIMEOUT", 0)
+        with patch.object(server, "_docker", return_value=True) as docker,                 patch.object(server, "is_ready", return_value=False):
+            assert server.ensure_running() is False
+        assert [call.args[:2] for call in docker.call_args_list] == [("desktop", "start")]
