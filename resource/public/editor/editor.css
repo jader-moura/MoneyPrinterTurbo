@@ -2730,6 +2730,52 @@ canvas.wave {
 .video-list li.done .state { color: var(--text); }
 .video-list li.failed .state { color: var(--danger); white-space: normal; }
 
+/* ---------- Languages panel (editor-languages.js) ---------- */
+.lang-versions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.lang-versions:empty { display: none; }
+.lang-chip {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lang-chip.on { border-color: var(--accent); background: var(--accent-soft); }
+.lang-chip .made { color: var(--clip-sel); margin-left: 4px; }
+#lang-pick {
+  flex: 0 1 220px;
+  padding: 5px 8px;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+}
+.lang-progress { margin-top: 8px; }
+.lang-progress .hint { display: block; margin: 4px 0 0; }
+.lang-rows { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
+/* The original over its translation: the dock is too narrow for two columns. */
+.lang-row { display: flex; flex-direction: column; gap: 3px; }
+.lang-row .from {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lang-row .from b { display: block; color: var(--text); font-weight: 600; }
+.lang-row .count { display: block; font-size: 11px; }
+.lang-row .count.over { color: var(--danger); }
+.script-panel .lang-row textarea { min-height: 0; font-size: 12px; padding: 5px 8px; }
+.script-panel .lang-row textarea.missing { border-color: var(--warn); }
+#lang-script summary { cursor: pointer; font-size: 12px; color: var(--muted); margin: 6px 0; }
+.lang-notes { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--warn); }
+.hint.error { color: var(--danger); }
+
 /* ---------- the cast ----------
 
    A window of cards, one per person, place or thing that comes back: its

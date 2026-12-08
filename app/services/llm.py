@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unicodedata
 from time import perf_counter
-from typing import List
+from typing import List, Optional
 
 import requests
 from loguru import logger
@@ -2270,6 +2270,118 @@ def generate_title_cards(subject: str, script: str, app_config=None) -> List[dic
             "subtitle": (parts[2] if len(parts) > 2 else "")[:60],
         })
     return cards[:_TITLE_CARD_LIMIT]
+
+
+#: How many lines one translation request carries. Enough for the model to
+#: see what is being talked about, few enough that it does not lose count.
+_TRANSLATION_CHUNK = 30
+_BRACKETED = re.compile(r"\[[^\[\]]*\]")
+
+
+def _translation_request(
+    lines: List[str], language: str, subject: str, what: str,
+    limits: List[int], start: int, before: List[str],
+) -> str:
+    numbered = "\n".join(
+        f"{start + offset}. {' '.join(str(line).split())}"
+        + (f"   (at most {limits[offset]} characters)" if limits[offset] else "")
+        for offset, line in enumerate(lines))
+    earlier = ""
+    if before:
+        earlier = (
+            "\n### What Comes Just Before (already translated, do not answer these)\n"
+            + "\n".join(f"- {' '.join(str(line).split())}" for line in before) + "\n")
+    return f"""
+# Role: Translator for a narrated video
+
+## Goal
+Translate each numbered line below into {language}. They are {what} of one
+video{f' about "{subject}"' if subject else ''}.
+
+## Rules
+1. Translate the meaning the way a native speaker would say it aloud; do not
+   translate word for word. Keep names of people and places as they are
+   usually written in {language}.
+2. One answer for each numbered line, in the same order. Never merge two
+   lines into one, never split one into two, never leave one out, even when
+   a line is only part of a sentence.
+3. Anything in [square brackets] is a mark for the recording, not words:
+   copy it exactly as it is, in the same place.
+4. Keep figures and dates as figures. Do not add quotes, notes or
+   explanations.
+5. Where a line says "at most N characters", the translation must fit.
+6. A line that is already in {language} is answered as it is.
+{earlier}
+### Lines
+{numbered}
+
+### How To Answer
+A JSON array of strings and nothing else. Begin every string with the number
+of the line it translates, then a colon: "{start}: ..." for line {start},
+up to line {start + len(lines) - 1}.
+""".strip()
+
+
+def translate_lines(
+    lines: List[str], language: str, *, subject: str = "",
+    what: str = "lines of the narration", limits: Optional[List[int]] = None,
+    progress=None, app_config=None,
+) -> List[str]:
+    """Each of ``lines`` in ``language``, in the same order. One that the
+    model did not answer comes back as ``""``, never as another line's
+    translation: the answers are matched by the number written on them.
+
+    ``limits`` is the most characters each may have (0 for any length);
+    ``progress`` is called with the share done so far. A provider's own
+    error is raised as :class:`TermGenerationError`.
+    """
+    lines = [str(line or "") for line in lines]
+    limits = list(limits or [0] * len(lines))
+    translated = [""] * len(lines)
+
+    def ask(places: List[int]) -> None:
+        start = places[0] + 1
+        chunk = [lines[at] for at in places]
+        before = [found for found in translated[max(0, places[0] - 3): places[0]] if found]
+        answers = _request_terms(
+            _translation_request(
+                chunk, language, subject, what, [limits[at] for at in places],
+                start, before),
+            app_config)
+        placed = _by_line_number(answers, start, len(chunk))
+        if placed is None:
+            # No numbers on them: only trusted when there is one for each.
+            # Numbers of other lines on them: they answer something else.
+            plain = not any(_ANSWER_NUMBER.match(str(answer)) for answer in answers)
+            placed = (answers if plain and len(answers) == len(chunk)
+                      else [""] * len(chunk))
+        for at, answer in zip(places, placed):
+            answer = str(answer or "").strip()
+            if answer and _BRACKETED.findall(answer) != _BRACKETED.findall(lines[at]):
+                # The marks were moved or reworded: put them back at the end.
+                answer = " ".join(
+                    [_BRACKETED.sub(" ", answer).strip(), *_BRACKETED.findall(lines[at])])
+                answer = " ".join(answer.split())
+            translated[at] = answer
+
+    wanted = [at for at, line in enumerate(lines) if line.strip()]
+    for begin in range(0, len(wanted), _TRANSLATION_CHUNK):
+        places = wanted[begin: begin + _TRANSLATION_CHUNK]
+        # Lines next to each other, so the numbers on the page run on.
+        runs: List[List[int]] = []
+        for at in places:
+            if runs and at == runs[-1][-1] + 1:
+                runs[-1].append(at)
+            else:
+                runs.append([at])
+        for run in runs:
+            ask(run)
+            # Asked once more for the ones left out, one at a time.
+            for at in [at for at in run if not translated[at]]:
+                ask([at])
+        if progress is not None:
+            progress(min(1.0, (begin + len(places)) / len(wanted)))
+    return translated
 
 
 def improve_image_prompt(

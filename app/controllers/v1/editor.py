@@ -56,6 +56,8 @@ from app.models.schema import (
     SubtitleStyleRequest,
     TitleCardRequest,
     DirectionItemRequest,
+    LanguageDraftRequest,
+    LanguageTranslateRequest,
     LinePauseRequest,
     SceneMapRequest,
     SceneCameraRequest,
@@ -97,6 +99,7 @@ from app.services import app_settings
 from app.services import direction_items
 from app.services import edit_history
 from app.services import direction_preview
+from app.services import language_version
 from app.services import locator_map
 from app.services import narration_cut
 from app.services import narration_pauses
@@ -2989,6 +2992,135 @@ def delete_narration_line(
         task_id, request_id, lambda: narration_retake.remove(task_id, index)
     )
     return utils.get_response(200, data)
+
+
+@router.get(
+    "/tasks/{task_id}/languages",
+    summary="The languages this video is translated into, and what is being made",
+)
+def list_languages(request: Request, task_id: str = Path(..., description="Task ID")):
+    """The same video again in another language (``language_version``): the
+    languages to choose from, the translations kept for this video, the video
+    this one was made from, and the translation or the making now running."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: language_version.describe(task_id)))
+
+
+@router.get(
+    "/tasks/{task_id}/languages/{language}",
+    summary="The translation of this video into one language, to read and correct",
+)
+def language_draft(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    language: str = Path(..., max_length=12, description="Language code, like en"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id, lambda: language_version.draft(task_id, language)))
+
+
+@router.post(
+    "/tasks/{task_id}/languages/{language}/translate",
+    summary="Have the model translate the script, the titles and the YouTube text",
+)
+def translate_language(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    language: str = Path(..., max_length=12, description="Language code, like en"),
+    body: LanguageTranslateRequest = Body(default_factory=LanguageTranslateRequest),
+):
+    """Runs behind the editor: ``GET .../languages`` says how far it is. Only
+    what is not translated yet is asked for, unless ``again``."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: language_version.start_translating(task_id, language, again=body.again)))
+
+
+@router.put(
+    "/tasks/{task_id}/languages/{language}",
+    summary="Keep translations corrected by hand",
+)
+def save_language_draft(
+    request: Request,
+    body: LanguageDraftRequest,
+    task_id: str = Path(..., description="Task ID"),
+    language: str = Path(..., max_length=12, description="Language code, like en"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+
+    def rows(given):
+        return None if given is None else [
+            {"from": row.source, "to": row.to} for row in given]
+
+    return utils.get_response(200, _handle(
+        task_id, request_id, lambda: language_version.save(
+            task_id, language, rows(body.lines), rows(body.texts))))
+
+
+@router.post(
+    "/tasks/{task_id}/languages/{language}/audio",
+    summary="Upload the narration recorded in this language",
+)
+def upload_language_audio(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    language: str = Path(..., max_length=12, description="Language code, like en"),
+    file: UploadFile = File(...),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+
+    def keep():
+        try:
+            token = new_video.stage_audio(file.filename or "", file.file)
+        except new_video.NewVideoError as exc:
+            raise language_version.LanguageError(str(exc)) from None
+        return language_version.keep_audio(task_id, language, token, file.filename or "")
+
+    return utils.get_response(200, _handle(task_id, request_id, keep))
+
+
+@router.post(
+    "/tasks/{task_id}/languages/{language}/make",
+    summary="Make this video again in this language, as a video of its own",
+)
+def make_language_version(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    language: str = Path(..., max_length=12, description="Language code, like en"),
+):
+    """The pictures are copied, the uploaded narration is listened to, and
+    each picture, title and card is put on its own words in it. Nothing is
+    drawn and nothing is rendered: the new video opens in the editor like
+    any other. Runs behind the editor; ``GET .../languages`` says how far it
+    is and, at the end, which video it made."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id, lambda: language_version.start_making(task_id, language)))
+
+
+@router.delete(
+    "/tasks/{task_id}/languages/{language}",
+    summary="Throw a translation and its recording away",
+)
+def forget_language(
+    request: Request,
+    task_id: str = Path(..., description="Task ID"),
+    language: str = Path(..., max_length=12, description="Language code, like en"),
+):
+    """A video already made from it is a video of its own, and stays."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id, lambda: language_version.forget(task_id, language)))
 
 
 @router.post(

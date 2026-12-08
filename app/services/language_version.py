@@ -1,0 +1,1047 @@
+"""The same video again in another language.
+
+Why
+---
+A finished video in Portuguese is most of the way to the same video in
+English: the pictures, their order, the music and every effect stay. What
+changes is what is said and what is written - the narration, the title, the
+cards, the figures, the text for YouTube. Until now that meant starting a new
+video and drawing every picture again.
+
+What it makes
+-------------
+A video of its own in the library, made from this one:
+
+* the same pictures and clips, copied (nothing is drawn again);
+* the script translated sentence by sentence, to read and correct before
+  anything is made;
+* a narration in that language, recorded elsewhere from the translated script
+  and uploaded here;
+* each picture held for as long as *its* words take in the new recording;
+* the title, the title cards, the stats and the timeline strip translated and
+  put back on the words they were on;
+* the YouTube title, description, tags and the words on the thumbnail.
+
+It is an ordinary video from then on: anything can still be changed in the
+editor, and it is rendered with the same button.
+
+How the pictures find their words again
+---------------------------------------
+Nothing in a video is kept as "sentence 12": pictures have lengths, and
+direction is tied to words of the narration. So both recordings are laid side
+by side. Each sentence of the script has a start and an end in the original
+recording (from its subtitle timing) and in the new one (the speech model
+listens to it and the translated script is laid against what it hears, as for
+any uploaded narration). That gives a map from a moment of the original to
+the moment the same thing is being said in the translation, and everything
+timed is carried through it: where each picture changes, where the title
+appears, where the music drops out.
+
+Where it is kept
+----------------
+The translation is a draft in ``languages/<code>.json`` in the folder of the
+video it was made from, with the uploaded recording beside it, so it can be
+left and come back to. It is kept by the words translated, not by position:
+when the script is edited later, only the sentences that are new need
+translating. The video that is made says in its manifest which video and
+language it came from (``language_version``).
+"""
+
+from __future__ import annotations
+
+import bisect
+import copy
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from loguru import logger
+
+from app.services import direction_preview, finishing, llm, new_video, recording
+from app.services import scene_editor, scene_manifest, scene_plan, timeline
+from app.services import voice as voice_service
+from app.services.utils import ass_subtitles
+from app.utils import utils
+from app.utils.subtitle_reader import moviepy_subtitles
+from app.utils.subtitle_writer import write_subtitle_file
+
+#: The folder, inside a video's own, that holds its translations.
+FOLDER = "languages"
+#: What the manifest of a video made here says about where it came from.
+KEY = "language_version"
+#: Under this share of the translated script's words heard in the recording,
+#: it is not a recording of that script, and nothing can be timed to it.
+HEARD_TOO_LITTLE = 0.35
+
+# What is not carried into the new video: the old narration and everything
+# timed to it, what was rendered, and work files that are made again.
+_LEFT_BEHIND = (
+    "script.json", "edit-history.json", "subtitle.srt", "spoken-words.json",
+    "direction.json", "title-cards.json", "narration-pauses.json",
+    "script.before-direction.json",
+)
+_LEFT_BEHIND_FOLDERS = (FOLDER, "narration-cuts", "wan-work", timeline.HELD_DIR)
+_LEFT_BEHIND_NAMES = re.compile(
+    r"^(?:final-|combined-|custom-audio\.|audio\.|\.)|\.before-|^before-|"
+    r"-bgm-\d+\.|\.part$|\.tmp$")
+
+Report = Callable[[str, float], None]
+Timed = Tuple[float, float, str]
+
+
+class LanguageError(scene_editor.SceneError):
+    """This cannot be translated or made. Says why."""
+
+
+# ---------------------------------------------------------------------------
+# Languages
+# ---------------------------------------------------------------------------
+
+def language_name(code: Any) -> str:
+    return voice_service.LANGUAGE_NAMES.get(str(code or "").strip().lower(), "")
+
+
+def _language(code: Any) -> str:
+    known = str(code or "").strip().lower()
+    if not language_name(known):
+        raise LanguageError(
+            f"{code!r} is not a language this knows; choose one from the list")
+    return known
+
+
+def languages() -> List[dict]:
+    """Every language a version can be made in, by name."""
+    return sorted(
+        ({"code": code, "name": name}
+         for code, name in voice_service.LANGUAGE_NAMES.items()),
+        key=lambda row: row["name"])
+
+
+# ---------------------------------------------------------------------------
+# What the video says and shows
+# ---------------------------------------------------------------------------
+
+_SENTENCE_BREAK = re.compile(
+    r"(?:[.!?…]+[\"'”’»)]*\s+|[。！？]+[”’」』）]*\s*)")
+
+
+def _said(text: Any) -> str:
+    """The letters and figures of what is spoken, without recording marks."""
+    return utils.spoken_key(utils.remove_pause_tags(str(text or "")))
+
+
+def _has_words(text: Any) -> bool:
+    """Whether there is anything in it to translate: a figure alone is not."""
+    return bool(re.search(r"[^\W\d_]", utils.remove_pause_tags(str(text or ""))))
+
+
+def sentences_of(script: Any) -> List[List[str]]:
+    """The script as its lines, each as its sentences. A recording mark
+    standing alone (``[pause: 2s]``) stays with the sentence before it."""
+    lines: List[List[str]] = []
+    for line in str(script or "").splitlines():
+        line = " ".join(line.split())
+        if not line:
+            continue
+        parts: List[str] = []
+        last = 0
+        for found in _SENTENCE_BREAK.finditer(line):
+            parts.append(line[last:found.end()].strip())
+            last = found.end()
+        parts.append(line[last:].strip())
+        sentences: List[str] = []
+        for part in parts:
+            # A mark that follows a sentence is cut off with the next one.
+            while sentences:
+                mark = utils.PAUSE_TAG_PATTERN.match(part)
+                if not mark:
+                    break
+                sentences[-1] = f"{sentences[-1]} {mark.group(0)}"
+                part = part[mark.end():].strip()
+            if not part:
+                continue
+            if sentences and not _said(part):
+                sentences[-1] = f"{sentences[-1]} {part}"
+            else:
+                sentences.append(part)
+        if sentences:
+            lines.append(sentences)
+    return lines
+
+
+def _script(task_id: str) -> str:
+    script = str(scene_manifest.load(task_id).get("script") or "").strip()
+    return script or scene_editor.narration_script(task_id)
+
+
+def _read_json(path: str) -> Any:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def _write_json(path: str, data: Any) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    partial = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
+    with open(partial, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    # On Windows a file cannot be replaced at the moment somebody is reading
+    # it, and the editor reads a draft while it is being translated.
+    for attempt in range(20):
+        try:
+            os.replace(partial, path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _plan_of(payload: dict) -> List[dict]:
+    plan = (payload.get("params") or {}).get("scene_plan")
+    if isinstance(plan, str):
+        try:
+            plan = json.loads(plan)
+        except ValueError:
+            plan = None
+    return [scene for scene in plan or [] if isinstance(scene, dict)]
+
+
+def _written(task_id: str) -> List[Tuple[str, str, int]]:
+    """Everything written on the video or beside it, as ``(what it is, the
+    words, the most characters it may have)``. Each wording once.
+
+    Read from every place it can be kept - the scene plan, the direction and
+    the cards made by hand, the YouTube details - without asking which of
+    them the render would use: a wording translated and not needed costs
+    nothing, one needed and not translated stays in the wrong language.
+    """
+    payload = scene_manifest.load_raw(task_id)
+    task_dir = utils.task_dir(task_id)
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    found: List[Tuple[str, str, int]] = []
+
+    def one(what: str, text: Any, most: int = 0) -> None:
+        text = str(text or "").strip()
+        if text and _has_words(text) and all(text != had for _, had, _ in found):
+            found.append((what, text, most))
+
+    one("The video's name", params.get("video_subject"))
+    limits = {
+        ("title", "text"): ("Title", scene_plan._CARD_TITLE_CHARS),
+        ("title", "tagline"): ("Title, second line", scene_plan._CARD_SUBTITLE_CHARS),
+        ("card", "title"): ("Title card", scene_plan._CARD_TITLE_CHARS),
+        ("card", "subtitle"): ("Title card, second line", scene_plan._CARD_SUBTITLE_CHARS),
+        ("stat", "figure"): ("Stat", scene_plan._STAT_FIGURE_CHARS),
+        ("stat", "caption"): ("Stat, caption", scene_plan._STAT_CAPTION_CHARS),
+        ("timeline", "date"): ("Timeline, date", scene_plan._TIMELINE_DATE_CHARS),
+        ("timeline", "label"): ("Timeline, event", scene_plan._TIMELINE_LABEL_CHARS),
+    }
+    for entry in finishing.hand_entries(task_dir) or []:
+        for field in ("text", "tagline", "figure", "caption"):
+            what = limits.get((str(entry.get("kind")), field))
+            if what:
+                one(what[0], entry.get(field), what[1])
+    for card in _read_json(os.path.join(task_dir, finishing._TITLE_CARDS_FILE)) or []:
+        if isinstance(card, dict):
+            one(*_limit(limits, "card", "title", card.get("title")))
+            one(*_limit(limits, "card", "subtitle", card.get("subtitle")))
+    for scene in _plan_of(payload):
+        wanted = scene.get("direction") if isinstance(scene.get("direction"), dict) else {}
+        for (kind, field), (what, most) in limits.items():
+            if isinstance(wanted.get(kind), dict):
+                one(what, wanted[kind].get(field), most)
+    publish = payload.get("publish") if isinstance(payload.get("publish"), dict) else {}
+    one("YouTube title", publish.get("title"))
+    one("YouTube description", publish.get("description"))
+    for tag in publish.get("tags") or []:
+        one("YouTube tag", tag)
+    words = publish.get("thumbnail_text")
+    if isinstance(words, dict):
+        one("Words on the thumbnail", words.get("text"))
+    return found
+
+
+def _limit(limits: dict, kind: str, field: str, text: Any) -> Tuple[str, Any, int]:
+    what, most = limits[(kind, field)]
+    return what, text, most
+
+
+# ---------------------------------------------------------------------------
+# The draft of a translation
+# ---------------------------------------------------------------------------
+
+def _folder(task_id: str) -> str:
+    return os.path.join(utils.task_dir(task_id), FOLDER)
+
+
+def _draft_file(task_id: str, language: str) -> str:
+    return os.path.join(_folder(task_id), f"{language}.json")
+
+
+def _draft(task_id: str, language: str) -> dict:
+    saved = _read_json(_draft_file(task_id, language))
+    saved = saved if isinstance(saved, dict) else {}
+    return {
+        "language": language,
+        "lines": dict(saved.get("lines") or {}),
+        "texts": dict(saved.get("texts") or {}),
+        "audio": saved.get("audio") if isinstance(saved.get("audio"), dict) else None,
+        "version": str(saved.get("version") or ""),
+    }
+
+
+def _translated(draft: dict, kind: str, text: str) -> str:
+    """The translation kept for ``text``; what has no words is itself."""
+    if not _has_words(text):
+        return text
+    return str(draft[kind].get(text) or "").strip()
+
+
+def _audio_of(task_id: str, draft: dict) -> str:
+    """The recording uploaded for this draft, or ``""``."""
+    name = os.path.basename(str((draft.get("audio") or {}).get("file") or ""))
+    path = os.path.join(_folder(task_id), name) if name else ""
+    return path if path and os.path.isfile(path) else ""
+
+
+def _exists(task_id: str) -> bool:
+    return bool(task_id) and os.path.isfile(
+        os.path.join(utils.task_dir(), task_id, "script.json"))
+
+
+def translated_script(task_id: str, language: str, draft: Optional[dict] = None) -> str:
+    """The whole script in ``language``, line for line as the original is
+    written; ``""`` while a sentence of it is not translated yet."""
+    draft = draft or _draft(task_id, language)
+    lines = []
+    for sentences in sentences_of(_script(task_id)):
+        said = [_translated(draft, "lines", sentence) for sentence in sentences]
+        if not all(said):
+            return ""
+        lines.append(" ".join(said))
+    return "\n".join(lines)
+
+
+def draft(task_id: str, language: Any) -> dict:
+    """The translation into ``language`` as the editor shows it: every
+    sentence and every wording of the video as it is now, each with what it
+    is translated to (``""`` when it is not yet)."""
+    language = _language(language)
+    kept = _draft(task_id, language)
+    lines = [
+        {"from": sentence, "to": _translated(kept, "lines", sentence)}
+        for sentences in sentences_of(_script(task_id)) for sentence in sentences
+        if _has_words(sentence)
+    ]
+    texts = [
+        {"what": what, "from": text, "to": _translated(kept, "texts", text), "most": most}
+        for what, text, most in _written(task_id)
+    ]
+    audio = kept["audio"] if _audio_of(task_id, kept) else None
+    return {
+        "language": language,
+        "name": language_name(language),
+        "lines": lines,
+        "texts": texts,
+        "missing": sum(1 for row in lines + texts if not row["to"]),
+        "script": translated_script(task_id, language, kept),
+        "audio": audio and {"name": audio.get("name") or "", "seconds": audio.get("seconds") or 0},
+        "version": kept["version"] if _exists(kept["version"]) else "",
+    }
+
+
+def describe(task_id: str) -> dict:
+    """What the editor's Languages panel opens on: the languages there are,
+    the translations this video has, the video this one was made from, and
+    what is being made right now."""
+    versions = []
+    try:
+        names = sorted(os.listdir(_folder(task_id)))
+    except OSError:
+        names = []
+    for name in names:
+        code, extension = os.path.splitext(name)
+        if extension != ".json" or not language_name(code):
+            continue
+        kept = _draft(task_id, code)
+        versions.append({
+            "language": code,
+            "name": language_name(code),
+            "task_id": kept["version"] if _exists(kept["version"]) else "",
+            "audio": bool(_audio_of(task_id, kept)),
+        })
+    made_from = scene_manifest.load_raw(task_id).get(KEY)
+    origin = None
+    if isinstance(made_from, dict) and made_from.get("of"):
+        origin = {
+            "task_id": str(made_from["of"]) if _exists(str(made_from["of"])) else "",
+            "language": str(made_from.get("language") or ""),
+            "name": language_name(made_from.get("language")),
+        }
+    return {
+        "task_id": task_id,
+        "languages": languages(),
+        "versions": versions,
+        "of": origin,
+        "job": job(task_id),
+    }
+
+
+def save(task_id: str, language: Any, lines: Any = None, texts: Any = None) -> dict:
+    """Keep translations corrected by hand: ``[{"from", "to"}]`` for the
+    sentences and for the wordings. Only the ones given are changed."""
+    language = _language(language)
+    with scene_editor._editing(task_id):
+        kept = _draft(task_id, language)
+        for kind, rows in (("lines", lines), ("texts", texts)):
+            for row in rows or []:
+                if not isinstance(row, dict) or not str(row.get("from") or "").strip():
+                    continue
+                source = str(row["from"]).strip()
+                wording = str(row.get("to") or "").strip()
+                if kind == "lines":
+                    wording = " ".join(wording.split())
+                if wording:
+                    kept[kind][source] = wording
+                else:
+                    kept[kind].pop(source, None)
+        _write_json(_draft_file(task_id, language), kept)
+    return draft(task_id, language)
+
+
+def keep_audio(task_id: str, language: Any, token: Any, name: Any = "") -> dict:
+    """Take the recording that was just uploaded (``new_video.stage_audio``)
+    as this language's narration."""
+    language = _language(language)
+    try:
+        staged = new_video.staged_audio(str(token or ""))
+    except new_video.NewVideoError as exc:
+        raise LanguageError(str(exc)) from None
+    try:
+        seconds = float(voice_service.get_audio_duration(staged) or 0.0)
+    except Exception:
+        seconds = 0.0
+    if seconds <= 0:
+        raise LanguageError("that file has no sound in it that can be read")
+    with scene_editor._editing(task_id):
+        kept = _draft(task_id, language)
+        old = _audio_of(task_id, kept)
+        target = os.path.join(
+            _folder(task_id), f"{language}{os.path.splitext(staged)[1].lower()}")
+        os.makedirs(_folder(task_id), exist_ok=True)
+        if old and old != target:
+            os.remove(old)
+        shutil.copyfile(staged, target)
+        kept["audio"] = {
+            "file": os.path.basename(target),
+            "name": os.path.basename(str(name or "")) or os.path.basename(target),
+            "seconds": round(seconds, 3),
+        }
+        _write_json(_draft_file(task_id, language), kept)
+    try:
+        os.remove(staged)
+    except OSError:
+        pass
+    return draft(task_id, language)
+
+
+def forget(task_id: str, language: Any) -> dict:
+    """Throw a translation away, with its recording. A video already made
+    from it is a video of its own and stays."""
+    language = _language(language)
+    with scene_editor._editing(task_id):
+        kept = _draft(task_id, language)
+        for path in (_audio_of(task_id, kept), _draft_file(task_id, language)):
+            if path and os.path.isfile(path):
+                os.remove(path)
+    return describe(task_id)
+
+
+# ---------------------------------------------------------------------------
+# Translating
+# ---------------------------------------------------------------------------
+
+def _translate_blocks(texts: List[str], limits: List[int], language: str,
+                      subject: str, progress) -> List[str]:
+    """Wordings translated. One of several lines (a description) is asked
+    line by line and put back together, so that its line breaks stay."""
+    pieces: List[str] = []
+    most: List[int] = []
+    for text, limit in zip(texts, limits):
+        for line in text.split("\n"):
+            if _has_words(line):
+                pieces.append(line.strip())
+                most.append(limit if "\n" not in text else 0)
+    answers = iter(llm.translate_lines(
+        pieces, language_name(language), subject=subject,
+        what="words shown on screen (titles, captions, figures) and its text for YouTube",
+        limits=most, progress=progress))
+    translated = []
+    for text in texts:
+        lines = [next(answers) if _has_words(line) else line for line in text.split("\n")]
+        translated.append("" if any(not line and _has_words(old) for line, old in zip(
+            lines, text.split("\n"))) else "\n".join(lines))
+    return translated
+
+
+def translate(task_id: str, language: Any, report: Optional[Report] = None,
+              *, again: bool = False) -> dict:
+    """Have the model translate what is not translated yet: the sentences of
+    the script, then everything written on the video. With ``again``,
+    everything, over what is there. Kept as it goes."""
+    language = _language(language)
+    report = report or (lambda step, share: None)
+    kept = _draft(task_id, language)
+    if again:
+        kept["lines"], kept["texts"] = {}, {}
+    payload = scene_manifest.load_raw(task_id)
+    subject = str((payload.get("params") or {}).get("video_subject") or "")
+    sentences = [
+        sentence for group in sentences_of(_script(task_id)) for sentence in group
+        if _has_words(sentence)]
+    if not sentences:
+        raise LanguageError("this video has no script to translate")
+    wanted = [at for at, sentence in enumerate(sentences)
+              if not _translated(kept, "lines", sentence)]
+    name = language_name(language)
+    try:
+        if wanted:
+            report(f"Translating the script into {name}", 0.0)
+            # A whole stretch goes when most of it is wanted, so that each
+            # sentence is translated knowing what is around it; a few new
+            # sentences in a script already translated go alone.
+            first, last = wanted[0], wanted[-1]
+            asked = (list(range(first, last + 1))
+                     if last + 1 - first <= 2 * len(wanted) else wanted)
+            answers = llm.translate_lines(
+                [sentences[at] for at in asked], name, subject=subject,
+                progress=lambda share: report(
+                    f"Translating the script into {name}", 0.8 * share))
+            for at, answer in zip(asked, answers):
+                if answer and at in wanted:
+                    kept["lines"][sentences[at]] = answer
+            _write_json(_draft_file(task_id, language), kept)
+        written = [(what, text, most) for what, text, most in _written(task_id)
+                   if not _translated(kept, "texts", text)]
+        if written:
+            report("Translating the titles and the text for YouTube", 0.8)
+            answers = _translate_blocks(
+                [text for _, text, _ in written], [most for _, _, most in written],
+                language, subject,
+                lambda share: report(
+                    "Translating the titles and the text for YouTube", 0.8 + 0.2 * share))
+            for (_, text, _), answer in zip(written, answers):
+                if answer:
+                    kept["texts"][text] = answer
+            _write_json(_draft_file(task_id, language), kept)
+    except llm.TermGenerationError as exc:
+        raise LanguageError(f"the language model did not translate it: {exc}") from exc
+    return draft(task_id, language)
+
+
+# ---------------------------------------------------------------------------
+# From a moment of the original to the same moment of the translation
+# ---------------------------------------------------------------------------
+
+def time_map(pairs: Sequence[Tuple[float, float]], length: float,
+             new_length: float) -> Callable[[float], float]:
+    """A function from seconds of the original recording to seconds of the
+    new one, through ``pairs`` of moments known to be the same (the start
+    and the end of each sentence). Between two it goes evenly; it never goes
+    backwards. Past the end of the original it goes on at the same speed."""
+    known: List[Tuple[float, float]] = [(0.0, 0.0)]
+    for old, new in sorted([*pairs, (float(length), float(new_length))]):
+        if old <= known[-1][0] + 1e-3:
+            continue
+        known.append((float(old), max(float(new), known[-1][1])))
+    olds = [old for old, _ in known]
+
+    def mapped(moment: Any) -> float:
+        moment = max(0.0, float(moment))
+        at = bisect.bisect_right(olds, moment)
+        if at >= len(known):
+            return known[-1][1] + (moment - known[-1][0])
+        (old_a, new_a), (old_b, new_b) = known[at - 1], known[at]
+        return new_a + (new_b - new_a) * (moment - old_a) / (old_b - old_a)
+
+    return mapped
+
+
+def timed_sentences(
+    sentences: Sequence[str], spoken: Sequence[Timed], length: float,
+) -> Tuple[List[List[Timed]], float]:
+    """Each sentence as its subtitle lines with their times in a recording,
+    and the share of the words that were heard in it."""
+    pieces = [recording.lines_of(sentence) for sentence in sentences]
+    flat = [piece for group in pieces for piece in group]
+    if not flat:
+        return [[] for _ in sentences], 0.0
+    timed, share = recording.timed_lines(flat, spoken, length)
+    grouped, at = [], 0
+    for group in pieces:
+        grouped.append(list(timed[at: at + len(group)]))
+        at += len(group)
+    return grouped, share
+
+
+def _same_moments(old: Sequence[Sequence[Timed]],
+                  new: Sequence[Sequence[Timed]]) -> List[Tuple[float, float]]:
+    """Moments that are the same in both recordings: the start and the end
+    of each sentence, and of each of its parts when both have as many."""
+    pairs: List[Tuple[float, float]] = []
+    for before, after in zip(old, new):
+        if not before or not after:
+            continue
+        if len(before) == len(after):
+            for (start, end, _), (new_start, new_end, _) in zip(before, after):
+                pairs += [(start, new_start), (end, new_end)]
+        else:
+            pairs += [(before[0][0], after[0][0]), (before[-1][1], after[-1][1])]
+    return pairs
+
+
+# ---------------------------------------------------------------------------
+# Making the video
+# ---------------------------------------------------------------------------
+
+def _carried(name: str) -> bool:
+    return name not in _LEFT_BEHIND and not _LEFT_BEHIND_NAMES.search(name)
+
+
+def _copy_files(source: str, target: str, report: Report,
+                also_left: Sequence[str] = ()) -> None:
+    names = [name for name in sorted(os.listdir(source))
+             if _carried(name) and name not in also_left
+             and not (os.path.isdir(os.path.join(source, name))
+                      and name in _LEFT_BEHIND_FOLDERS)]
+    for done, name in enumerate(names):
+        path = os.path.join(source, name)
+        if os.path.isdir(path):
+            shutil.copytree(path, os.path.join(target, name))
+        else:
+            shutil.copy2(path, os.path.join(target, name))
+        if done % 20 == 0:
+            report("Copying the pictures", 0.05 + 0.25 * done / max(1, len(names)))
+
+
+def _words_of(params, subtitle: str, audio: str, folder: str) -> List[ass_subtitles.Word]:
+    """The narration's words with their times, as the render will have them."""
+    try:
+        return list(finishing.narration_words(
+            params, subtitle, audio, folder, precise=True)[1])
+    except finishing.FinishError as exc:
+        logger.warning(f"the words are timed from the subtitle estimates: {exc}")
+        return list(ass_subtitles.words_from_cues(moviepy_subtitles(subtitle)))
+
+
+def _word_at(words: Sequence[ass_subtitles.Word], moment: float) -> Optional[int]:
+    """The word being said at ``moment``, or the next one to be said."""
+    for at, word in enumerate(words):
+        if float(word.end) > moment and ass_subtitles._key(word.text):
+            return at
+    return None
+
+
+def _card_phrase(words: Sequence[ass_subtitles.Word], moment: float) -> Optional[str]:
+    """Words to tie a card to at ``moment``: a card starts on its phrase, so
+    when the words there are said the same way earlier, the next few are
+    tried."""
+    at = _word_at(words, moment)
+    tried = 0
+    while at is not None and at < len(words) and tried < 6:
+        if ass_subtitles._key(words[at].text):
+            phrase = finishing.phrase_at(words, at)
+            if phrase is not None:
+                return phrase
+            tried += 1
+        at += 1
+    return None
+
+
+def _moved_direction(
+    entries: Sequence[dict], old_words: Sequence[ass_subtitles.Word],
+    new_words: Sequence[ass_subtitles.Word], mapped: Callable[[float], float],
+    say: Callable[[str], str],
+) -> Tuple[List[dict], int]:
+    """The direction made by hand, each piece on the moment of the new
+    recording that its own moment maps to, its words translated. Also how
+    many could not be placed."""
+    moved, lost = [], 0
+    for entry, start, end in finishing.placed_entries(entries, old_words):
+        if start is None:
+            lost += 1
+            continue
+        kind = str(entry.get("kind") or "")
+        new_start = mapped(start)
+        tied = finishing.anchor(new_words, new_start)
+        if tied is None:
+            lost += 1
+            continue
+        placed = {key: value for key, value in entry.items()
+                  if key not in ("phrase", "offset", "until", "until_offset")}
+        placed["phrase"], placed["offset"] = tied
+        if end is not None:
+            # Something read or seen lasts as long as it did; something that
+            # covers a stretch of the narration covers the same stretch.
+            new_end = (new_start + (end - start) if kind in ("title", "stat", "fx")
+                       else max(mapped(end), new_start + 0.5))
+            until = finishing.anchor(new_words, new_end)
+            if until is None:
+                lost += 1
+                continue
+            placed["until"], placed["until_offset"] = until
+        for field in ("text", "tagline", "figure", "caption"):
+            if placed.get(field):
+                placed[field] = say(str(placed[field]))
+        moved.append(placed)
+    return moved, lost
+
+
+def _source_cards(task_dir: str, plan: Sequence[dict],
+                  words: Sequence[ass_subtitles.Word], duration: float,
+                  ) -> Optional[List[Tuple[float, str, str]]]:
+    """The title cards as ``(second, title, subtitle)``: the file's when
+    there is one, the scene plan's otherwise. ``None`` when neither says
+    (the model is asked at the render, and will be for the new video)."""
+    path = os.path.join(task_dir, finishing._TITLE_CARDS_FILE)
+    if os.path.isfile(path):
+        cards = []
+        for entry in _read_json(path) or []:
+            if not isinstance(entry, dict):
+                continue
+            start = ass_subtitles.find_phrase(words, str(entry.get("phrase") or ""))
+            if start is not None:
+                cards.append((float(start), str(entry.get("title") or ""),
+                              str(entry.get("subtitle") or "")))
+        return cards
+    if scene_plan.directed(plan):
+        return list(finishing.direct(plan, words, duration).cards)
+    return None
+
+
+def _moved_plan(
+    plan: Sequence[dict], old_words: Sequence[ass_subtitles.Word],
+    new_words: Sequence[ass_subtitles.Word], mapped: Callable[[float], float],
+    say: Callable[[str], str],
+) -> List[dict]:
+    """The scene plan for the new video. A plan finds each scene by its
+    narration among the spoken words, so each scene's narration becomes the
+    words said in the new recording over the same stretch; what it writes on
+    the picture is translated."""
+    places = ass_subtitles.locate_lines(
+        old_words, [str(scene.get("narration") or "") for scene in plan])
+    moved = []
+    for scene, place in zip(plan, places):
+        scene = copy.deepcopy(dict(scene))
+        if place is not None:
+            start, end = mapped(place[0]) - 0.02, mapped(place[1]) - 0.02
+            said = [str(word.text) for word in new_words
+                    if start <= float(word.start) < end]
+            if said:
+                scene["narration"] = " ".join(said)
+        wanted = scene.get("direction")
+        if isinstance(wanted, dict):
+            for kind, fields in (("title", ("text", "tagline")), ("card", ("title", "subtitle")),
+                                 ("stat", ("figure", "caption")), ("timeline", ("label",))):
+                if isinstance(wanted.get(kind), dict):
+                    for field in fields:
+                        if wanted[kind].get(field):
+                            wanted[kind][field] = say(str(wanted[kind][field]))
+            event = wanted.get("timeline")
+            if isinstance(event, dict) and event.get("date"):
+                # A date is placed on the strip by the year read out of it:
+                # translated only when it still reads as the same moment.
+                translated = say(str(event["date"]))
+                if scene_plan.timeline_when(translated) == scene_plan.timeline_when(
+                        event["date"]):
+                    event["date"] = translated
+        moved.append(scene)
+    return moved
+
+
+def make(task_id: str, language: Any, report: Optional[Report] = None) -> dict:
+    """Make the video in ``language`` from its translation and its uploaded
+    recording. Returns ``{"task_id", "notes"}``: the new video, and what
+    should be looked at in it."""
+    language = _language(language)
+    name = language_name(language)
+    report = report or (lambda step, share: None)
+    scene_editor._require_idle(task_id)
+    kept = _draft(task_id, language)
+    manifest = scene_manifest.load(task_id)
+    payload = scene_manifest.load_raw(task_id)
+    if not manifest["scenes"]:
+        raise LanguageError("this video has no scenes yet")
+    if manifest["audio_stale"]:
+        raise LanguageError(
+            "this video's narration no longer matches its script; re-record it "
+            "first, so that there is a timing to carry over")
+    lines = sentences_of(_script(task_id))
+    sentences = [sentence for group in lines for sentence in group]
+    untranslated = sum(1 for sentence in sentences if not _translated(kept, "lines", sentence))
+    untranslated += sum(
+        1 for _, text, _ in _written(task_id) if not _translated(kept, "texts", text))
+    if not sentences:
+        raise LanguageError("this video has no script to translate")
+    if untranslated:
+        raise LanguageError(
+            f"{untranslated} sentence(s) or title(s) are not translated into {name} "
+            "yet; translate them first")
+    new_audio = _audio_of(task_id, kept)
+    if not new_audio:
+        raise LanguageError(f"upload the narration recorded in {name} first")
+    audio, subtitle, seconds = direction_preview._files(task_id)
+    if not audio or not subtitle:
+        raise LanguageError(
+            "this video has no narration with its timing, so there is nothing to "
+            "say when each picture belongs in the new one")
+    params = scene_editor.load_params(task_id)
+    source_dir = utils.task_dir(task_id)
+    notes: List[str] = []
+
+    def say(text: str) -> str:
+        return _translated(kept, "texts", text) or text
+
+    new_id = str(uuid.uuid4())
+    staging = os.path.join(utils.storage_dir("language_versions", create=True), new_id)
+    target_dir = os.path.join(utils.task_dir(), new_id)
+    os.makedirs(staging)
+    try:
+        report("Reading the original narration", 0.02)
+        old_words = _words_of(params, subtitle, audio, source_dir)
+        if not old_words:
+            raise LanguageError("this video's narration has no words with times")
+        windows = scene_editor.planned_windows(task_id, manifest, params)
+        if len(windows) != len(manifest["scenes"]):
+            raise LanguageError("this video's timeline cannot be worked out")
+
+        _copy_files(source_dir, staging, report,
+                    (os.path.basename(audio), os.path.basename(subtitle)))
+        placed_audio = os.path.join(
+            staging, f"custom-audio{os.path.splitext(new_audio)[1].lower()}")
+        shutil.copyfile(new_audio, placed_audio)
+        new_seconds = float(voice_service.get_audio_duration(placed_audio) or 0.0)
+        if new_seconds <= 0:
+            raise LanguageError("the uploaded narration has no sound that can be read")
+
+        report(f"Listening to the {name} narration", 0.32)
+        try:
+            heard = recording.listen(placed_audio, staging)
+        except recording.RecordingError as exc:
+            raise LanguageError(str(exc)) from None
+        if not heard:
+            raise LanguageError("no speech was heard in the uploaded narration")
+
+        report("Finding each sentence in it", 0.8)
+        said = [_translated(kept, "lines", sentence) for sentence in sentences]
+        old_timed, _ = timed_sentences(
+            sentences, [(word.start, word.end, word.text) for word in old_words], seconds)
+        new_timed, share = timed_sentences(said, heard, new_seconds)
+        if share < HEARD_TOO_LITTLE:
+            raise LanguageError(
+                f"only {share:.0%} of the translated script's words were heard in "
+                "the uploaded narration: it is a recording of another text. Record "
+                "the translated script as it is shown here, or correct the "
+                "translation to what the recording says")
+        if share < recording.HEARD_ENOUGH:
+            notes.append(
+                f"Only {share:.0%} of the translated script's words were heard in the "
+                "recording, so some pictures may not be on their words.")
+        cues = [cue for group in new_timed for cue in group]
+        new_subtitle = os.path.join(staging, "subtitle.srt")
+        write_subtitle_file(new_subtitle, "\n".join(
+            utils.text_to_srt(number, text, start, end)
+            for number, (start, end, text) in enumerate(cues, start=1)) + "\n")
+        mapped = time_map(_same_moments(old_timed, new_timed), seconds, new_seconds)
+
+        report("Putting the pictures on their words", 0.86)
+        new_payload = json.loads(json.dumps(payload).replace(task_id, new_id))
+        new_params = dict(new_payload.get("params") or {})
+        script = "\n".join(
+            " ".join(_translated(kept, "lines", sentence) for sentence in group)
+            for group in lines)
+        edges = [0.0] + [mapped(window["end"]) for window in windows]
+        new_windows = []
+        scenes = new_payload.get("scenes") or []
+        for scene, start, end in zip(scenes, edges, edges[1:]):
+            length = round(max(timeline.MIN_CLIP_DURATION, end - start), 3)
+            scene["duration"] = length
+            scene.pop("narration_edited", None)
+            new_windows.append({"start": round(start, 3), "end": round(start + length, 3)})
+        for scene, text in zip(scenes, scene_manifest.distribute_narration(
+                new_windows,
+                segments=[{"start": start, "end": end, "text": text}
+                          for start, end, text in cues],
+                lines=[])):
+            scene["narration"] = text
+
+        fade_out = finishing.setting("fade_out")
+        tail = fade_out if fade_out > 0 else 0.3
+        new_words = _words_of(params, new_subtitle, placed_audio, staging)
+        plan = _plan_of(payload)
+        entries = finishing.hand_entries(source_dir)
+        if entries is None and scene_plan.directed(plan):
+            entries = finishing.seeded(
+                finishing.direct(plan, old_words, seconds + tail), old_words)
+        lost = 0
+        if entries is not None:
+            moved, lost = _moved_direction(entries, old_words, new_words, mapped, say)
+            _write_json(os.path.join(staging, finishing._DIRECTION_FILE), moved)
+        cards = _source_cards(source_dir, plan, old_words, seconds + tail)
+        if cards is not None:
+            new_cards = []
+            for start, title, subtitle_text in cards:
+                phrase = _card_phrase(new_words, mapped(start))
+                if phrase is None:
+                    lost += 1
+                    continue
+                new_cards.append({"phrase": phrase, "title": say(title),
+                                  "subtitle": say(subtitle_text)})
+            _write_json(os.path.join(staging, finishing._TITLE_CARDS_FILE), new_cards)
+        if lost:
+            notes.append(
+                f"{lost} title(s), card(s) or sound(s) could not be put on the new "
+                "narration; add them again in the editor.")
+        if plan:
+            moved_plan = _moved_plan(plan, old_words, new_words, mapped, say)
+            new_params["scene_plan"] = (
+                json.dumps(moved_plan, ensure_ascii=False)
+                if isinstance((payload.get("params") or {}).get("scene_plan"), str)
+                else moved_plan)
+
+        final_audio = os.path.join(target_dir, os.path.basename(placed_audio))
+        new_params.update(
+            video_subject=say(str(new_params.get("video_subject") or "")),
+            video_script=script, video_language=language,
+            custom_audio_file=final_audio)
+        publish = new_payload.get("publish")
+        if isinstance(publish, dict):
+            for field in ("title", "description"):
+                if publish.get(field):
+                    publish[field] = say(str(publish[field]))
+            publish["tags"] = [say(str(tag)) for tag in publish.get("tags") or []]
+            if isinstance(publish.get("thumbnail_text"), dict) and publish[
+                    "thumbnail_text"].get("text"):
+                publish["thumbnail_text"]["text"] = say(str(publish["thumbnail_text"]["text"]))
+        new_payload.update(
+            script=script, scenes=scenes, params=new_params,
+            audio_file=final_audio, audio_duration=round(new_seconds, 3),
+            subtitle_path=os.path.join(target_dir, "subtitle.srt"),
+            audio_stale=False, edit_list=[],
+            **{scene_editor._PACED_KEY: True,
+               KEY: {"of": task_id, "language": language, "made_at": time.time()}})
+        _write_json(os.path.join(staging, "script.json"), new_payload)
+        report("Finishing", 0.97)
+        os.replace(staging, target_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    _recompose_thumbnail(new_id, notes)
+    with scene_editor._editing(task_id):
+        kept = _draft(task_id, language)
+        kept["version"] = new_id
+        _write_json(_draft_file(task_id, language), kept)
+    if os.path.isfile(os.path.join(source_dir, "narration-pauses.json")):
+        notes.append(
+            "The pauses added to the original narration are not in this one; the "
+            "new recording has its own.")
+    logger.success(
+        f"made the {name} version of {task_id}: {new_id}, "
+        f"{len(manifest['scenes'])} scenes over {new_seconds:.1f}s")
+    return {"task_id": new_id, "language": language, "name": name, "notes": notes}
+
+
+def _recompose_thumbnail(task_id: str, notes: List[str]) -> None:
+    """The thumbnail carried over still has the old words on it: put the
+    translated ones on. Only when it has words and a picture under them."""
+    from app.services import publish_metadata
+
+    record = scene_manifest.load_raw(task_id).get("publish")
+    words = record.get("thumbnail_text") if isinstance(record, dict) else None
+    if not isinstance(words, dict) or not words.get("text"):
+        return
+    if not os.path.isfile(publish_metadata._base_file(task_id)):
+        return
+    try:
+        publish_metadata.set_text(task_id, words)
+    except Exception as exc:
+        logger.warning(f"the thumbnail of {task_id} keeps its old words: {exc}")
+        notes.append("The thumbnail still has the original words on it; put the "
+                     "translated ones on in the YouTube panel.")
+
+
+# ---------------------------------------------------------------------------
+# Work that takes minutes, done behind the editor
+# ---------------------------------------------------------------------------
+
+_JOBS: Dict[str, dict] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+def job(task_id: str) -> Optional[dict]:
+    """What is being translated or made for this video, or was last."""
+    with _JOBS_LOCK:
+        found = _JOBS.get(task_id)
+        return dict(found) if found else None
+
+
+def _start(task_id: str, kind: str, language: str, work: Callable[[Report], Any]) -> dict:
+    with _JOBS_LOCK:
+        running = _JOBS.get(task_id)
+        if running and running["state"] == "running":
+            raise LanguageError(
+                "a language version of this video is already being "
+                f"{'translated' if running['kind'] == 'translate' else 'made'}; "
+                "wait for it to finish")
+        state = _JOBS[task_id] = {
+            "kind": kind, "language": language, "name": language_name(language),
+            "state": "running", "step": "Starting", "progress": 0.0,
+            "error": "", "result": None,
+        }
+
+    def report(step: str, share: float) -> None:
+        with _JOBS_LOCK:
+            state.update(step=step, progress=round(max(0.0, min(1.0, share)), 3))
+
+    def run() -> None:
+        try:
+            result = work(report)
+            with _JOBS_LOCK:
+                state.update(state="done", progress=1.0, step="Done", result=result)
+        except scene_manifest.SceneError as exc:
+            with _JOBS_LOCK:
+                state.update(state="failed", error=str(exc))
+        except Exception as exc:
+            logger.exception(f"language version of {task_id} failed")
+            with _JOBS_LOCK:
+                state.update(state="failed", error=f"it failed unexpectedly: {exc}")
+
+    threading.Thread(target=run, name=f"language-{task_id[:8]}", daemon=True).start()
+    return job(task_id)
+
+
+def start_translating(task_id: str, language: Any, *, again: bool = False) -> dict:
+    """Translate behind the editor; :func:`job` says how far it is."""
+    language = _language(language)
+    if not _script(task_id).strip():
+        raise LanguageError("this video has no script to translate")
+    return _start(task_id, "translate", language, lambda report: {
+        "missing": translate(task_id, language, report, again=again)["missing"]})
+
+
+def start_making(task_id: str, language: Any) -> dict:
+    """Make the video behind the editor; :func:`job` says how far it is, and
+    at the end which video it made."""
+    language = _language(language)
+    scene_editor._require_idle(task_id)
+    return _start(task_id, "make", language,
+                  lambda report: make(task_id, language, report))

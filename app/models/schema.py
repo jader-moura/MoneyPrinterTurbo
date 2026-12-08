@@ -1400,6 +1400,30 @@ class PublishTextRequest(BaseModel):
     language: Optional[str] = Field(default="auto", max_length=64)
 
 
+class LanguageWording(BaseModel):
+    """One sentence or one wording of a video, and what it is translated to.
+    Named by its own words (``from``), not by where it is."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    source: str = Field(alias="from", min_length=1, max_length=20000)
+    to: str = Field(default="", max_length=20000)
+
+
+class LanguageDraftRequest(BaseModel):
+    """Translations corrected by hand. Only the ones given are changed; one
+    given empty is forgotten."""
+
+    lines: Optional[List[LanguageWording]] = Field(default=None, max_length=5000)
+    texts: Optional[List[LanguageWording]] = Field(default=None, max_length=2000)
+
+
+class LanguageTranslateRequest(BaseModel):
+    """``again`` translates everything over, not only what is missing."""
+
+    again: bool = False
+
+
 class PublishThumbnailTextRequest(BaseModel):
     """压在封面上的那行字。
 

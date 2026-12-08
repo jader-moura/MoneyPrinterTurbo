@@ -356,6 +356,68 @@
   </div>
 </section>
 
+<!-- The same video again in another language (editor-languages.js). Like the
+     YouTube panel it is about the whole video, so it docks with the others.
+     Three steps, in the order they are done: the translation to read and
+     correct, the narration recorded from it elsewhere and uploaded, and the
+     new video, which is made as a video of its own and opened like any other. -->
+<section id="languages-panel" class="script-panel" hidden>
+  <h2>Languages</h2>
+  <p id="lang-origin" class="hint" hidden></p>
+  <p class="hint">Make this video again in another language. The pictures,
+    the music and the effects stay; the script, the titles and the text for
+    YouTube are translated, and each picture is put on its own words in the
+    narration you upload. The result is a video of its own in <b>My videos</b>;
+    this one is not changed.</p>
+  <div id="lang-versions" class="lang-versions"></div>
+  <div class="row">
+    <select id="lang-pick" aria-label="Language"></select>
+    <button id="lang-translate" class="btn small">Translate</button>
+    <span id="lang-note" class="hint"></span>
+  </div>
+  <div id="lang-progress" class="lang-progress" hidden>
+    <div class="bar-track"><div id="lang-bar" class="bar-fill"></div></div>
+    <span id="lang-step" class="hint"></span>
+  </div>
+
+  <div id="lang-draft" hidden>
+    <h3 class="sub">1. The translation</h3>
+    <p id="lang-missing" class="hint"></p>
+    <div id="lang-texts" class="lang-rows"></div>
+    <details id="lang-script">
+      <summary>The script, sentence by sentence</summary>
+      <div id="lang-lines" class="lang-rows"></div>
+    </details>
+    <div class="row">
+      <button id="lang-copy" class="btn small">Copy the translated script</button>
+      <button id="lang-again" class="btn small"
+        title="Ask the model for everything again, over what is here.">Translate it all again</button>
+      <span id="lang-copied" class="hint"></span>
+    </div>
+
+    <h3 class="sub">2. The narration</h3>
+    <p class="hint">Record the translated script as it is written above, then
+      upload the recording. The pictures are timed by listening to it, so it
+      has to say this script.</p>
+    <div class="row">
+      <input id="lang-audio" type="file" accept=".mp3,.wav,.m4a,.aac,.flac,.ogg">
+      <span id="lang-audio-note" class="hint"></span>
+    </div>
+
+    <h3 class="sub">3. The video</h3>
+    <div class="row">
+      <button id="lang-make" class="btn primary small">Make the video</button>
+      <button id="lang-open" class="btn small" hidden>Open it</button>
+      <button id="lang-forget" class="btn small danger"
+        title="Throw this translation and its recording away. A video already made from it stays.">Discard translation</button>
+    </div>
+    <ul id="lang-notes" class="lang-notes" hidden></ul>
+  </div>
+  <div class="row">
+    <button id="languages-close" class="btn small">Close</button>
+  </div>
+</section>
+
 <!-- 做过的片子。编辑器原来只能靠粘一个 uuid 进来，而第二天回来想接着改
      前天那条片子时，那串 id 早就找不着了。 -->
 <section id="library" class="library" hidden>
@@ -683,6 +745,7 @@
     <button id="music-toggle" class="rail-btn" disabled><span class="ico">♪</span>Sound</button>
     <button id="effects-toggle" class="rail-btn" disabled><span class="ico">✦</span>Effects</button>
     <button id="publish-toggle" class="rail-btn" disabled><span class="ico">▲</span>YouTube</button>
+    <button id="languages-toggle" class="rail-btn" disabled><span class="ico">⇄</span>Languages</button>
     <!-- Not a docked panel: the cast is pictures to look at, so it opens in a
          window of its own (editor-cast.js). -->
     <button id="cast-toggle" class="rail-btn" disabled hidden
@@ -903,6 +966,7 @@
 <script src="editor-voice.js"></script>
 <script src="editor-cut.js"></script>
 <script src="editor-cast.js"></script>
+<script src="editor-languages.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

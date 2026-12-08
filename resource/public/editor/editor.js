@@ -92,6 +92,7 @@ const ui = {
   effectsSave: el("effects-save"), effectsClose: el("effects-close"),
   effectsNote: el("effects-note"),
   publishToggle: el("publish-toggle"), publishPanel: el("publish-panel"),
+  languagesToggle: el("languages-toggle"), languagesPanel: el("languages-panel"),
   publishShape: el("publish-shape"), publishWrite: el("publish-write"),
   publishNote: el("publish-note"), publishTitle: el("publish-title"),
   publishTitleCount: el("publish-title-count"),
@@ -1332,6 +1333,7 @@ function draw() {
   ui.subsToggle.disabled = !state.data;
   ui.effectsToggle.disabled = !state.data;
   ui.publishToggle.disabled = !state.data;
+  ui.languagesToggle.disabled = !state.data;
   // Only a video drawn by the local image server keeps a cast.
   ui.castToggle.hidden = !castOffered();
   ui.castToggle.disabled = !state.data;
@@ -3383,6 +3385,7 @@ const DOCK_TABS = [
   [ui.musicToggle, ui.musicPanel, closeMusic],
   [ui.effectsToggle, ui.effectsPanel, closeEffects],
   [ui.publishToggle, ui.publishPanel, closePublish],
+  [ui.languagesToggle, ui.languagesPanel, closeLanguages],
 ];
 
 function syncDock() {
