@@ -25,7 +25,7 @@ import pytest
 from app.config import config
 from app.models import image_style as image_style_model
 from app.models.schema import NewVideoRequest, TaskVideoRequest
-from app.services import new_video
+from app.services import material, new_video
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -92,6 +92,73 @@ def _resolve_track(name):
 
 def _fields(form):
     return {field["name"]: field for tab in form["tabs"] for field in tab["fields"]}
+
+
+class TestThePictureModel:
+    """The image server's model is picked per video, not only in config.toml."""
+
+    MODELS = ["qwen-image-edit-2511", "zimage-turbo"]
+
+    def test_the_form_offers_the_server_s_models(self, saved, monkeypatch):
+        # Google's never: it is its own source.
+        monkeypatch.setitem(config.app, "google_image_api_key", "test-key")
+        with patch.object(material, "_local_image_models", return_value=self.MODELS):
+            form = new_video.form()
+        field = _fields(form)["image_model"]
+        assert [one["id"] for one in field["options"]] == self.MODELS
+        assert field["show"] == {"video_source": ["openai_image"]}
+        assert form["values"]["image_model"] == material.configured_image_model()
+
+    def test_the_chosen_model_is_this_video_s(self, saved):
+        params = new_video.build_params({
+            "video_subject": "cats", "video_source": "openai_image",
+            "image_model": "zimage-turbo"})
+        assert params.image_model == "zimage-turbo"
+
+    def test_google_is_its_own_source_with_its_own_models(self, saved, monkeypatch):
+        monkeypatch.setitem(config.app, "google_image_api_key", "")
+        fields = _fields(new_video.form())
+        source_ids = [one["id"] for one in fields["video_source"]["options"]]
+        assert "google_image" in source_ids
+        model = fields["google_image_model"]
+        assert model["show"] == {"video_source": ["google_image"]}
+        assert "google:gemini-3-pro-image" in [one["id"] for one in model["options"]]
+        assert fields["confirm_google_charge"]["show"] == {
+            "video_source": ["google_image"]}
+        # Drawn pictures: the style and the cast are offered for it too.
+        assert "google_image" in fields["image_style"]["show"]["video_source"]
+        assert "google_image" in fields["consistent_cast"]["show"]["video_source"]
+
+    def test_google_needs_its_own_key_and_the_charge_ticked(self, saved, monkeypatch):
+        chosen = {"video_subject": "cats", "video_source": "google_image",
+                  "google_image_model": "google:gemini-3-pro-image",
+                  "confirm_google_charge": True}
+        # The voices' Gemini key is not it.
+        monkeypatch.setitem(config.app, "gemini_api_key", "voice-key")
+        monkeypatch.setitem(config.app, "google_image_api_key", "")
+        with pytest.raises(new_video.NewVideoError, match="Settings"):
+            new_video.build_params(chosen)
+        monkeypatch.setitem(config.app, "google_image_api_key", "test-key")
+        with pytest.raises(new_video.NewVideoError, match="charges"):
+            new_video.build_params({**chosen, "confirm_google_charge": False})
+        params = new_video.build_params(chosen)
+        # Made as an image-server video drawn by Google's model.
+        assert params.video_source == "openai_image"
+        assert params.image_model == "google:gemini-3-pro-image"
+
+    def test_a_google_model_is_not_picked_under_the_image_server(self, saved, monkeypatch):
+        monkeypatch.setitem(config.app, "google_image_api_key", "test-key")
+        with pytest.raises(new_video.NewVideoError, match="own source"):
+            new_video.build_params({
+                "video_subject": "cats", "video_source": "openai_image",
+                "image_model": "google:gemini-3-pro-image",
+                "confirm_google_charge": True})
+
+    def test_stock_footage_keeps_none(self, saved):
+        params = new_video.build_params({
+            "video_subject": "cats", "video_source": "pexels",
+            "image_model": "zimage-turbo"})
+        assert not params.image_model
 
 
 class TestTheFormStartsFromWhatTheUserLastUsed:
@@ -190,13 +257,29 @@ class TestItCoversWhatTheOldPageOffered:
                      "music_preset", "music_custom", "bgm_volume"):
             assert not fields[name].get("advanced"), name
 
+    def test_the_picture_model_is_right_under_where_pictures_come_from(self, saved):
+        pictures = next(tab for tab in new_video.form()["tabs"]
+                        if tab["id"] == "pictures")
+        names = [field["name"] for field in pictures["fields"]]
+        assert names[:2] == ["video_source", "image_model"]
+        assert not pictures["fields"][1].get("advanced")
+
     def test_every_tab_keeps_a_short_first_screen(self, saved):
-        """一页摆十七项，没人找得到"画面从哪来"。"""
-        for tab in new_video.form()["tabs"]:
+        """一页摆十七项，没人找得到"画面从哪来"。
+
+        Counted as someone sees it: for each source, the fields it shows at
+        most (a field shown only for another source is not on the screen).
+        """
+        form = new_video.form()
+        sources = [one["id"] if isinstance(one, dict) else one
+                   for one in _fields(form)["video_source"]["options"]]
+        for tab in form["tabs"]:
             if tab.get("side"):
                 continue
-            usual = [f for f in tab["fields"] if not f.get("advanced")]
-            assert 1 <= len(usual) <= 8, (tab["id"], len(usual))
+            for source in sources:
+                usual = [f for f in tab["fields"] if not f.get("advanced")
+                         and source in (f.get("show") or {}).get("video_source", [source])]
+                assert 1 <= len(usual) <= 8, (tab["id"], source, len(usual))
 
     def test_more_settings_names_only_fields_that_exist(self, saved):
         assert new_video.ADVANCED_FIELDS <= set(_fields(new_video.form()))
@@ -499,16 +582,17 @@ class TestItAlwaysStopsForReview:
         )
         assert new_video.stop_stage(params, review_prompts=True) == "materials"
 
-    def test_no_source_ever_runs_straight_to_a_finished_video(self, saved):
+    def test_no_source_ever_runs_straight_to_a_finished_video(self, saved, monkeypatch):
         """``review_before_render = false`` 管的是 WebUI 那个按钮。从编辑器
         开的片子，成片由编辑器里的"渲染"决定。"""
         config.ui["review_before_render"] = False
+        monkeypatch.setitem(config.app, "google_image_api_key", "test-key")
         for source in new_video.SOURCE_IDS:
             if source == "local":
                 continue
             params = new_video.build_params({
                 "video_subject": "cats", "video_source": source,
-                "confirm_charge": True,
+                "confirm_charge": True, "confirm_google_charge": True,
             })
             for review in (None, True, False):
                 assert new_video.stop_stage(params, review) != "video"

@@ -217,7 +217,15 @@ def describe(task_id: str, endpoint: str = "", *, check: bool = True) -> dict:
         "waiting": waiting,
     }
     if check:
-        described["available"] = availability()
+        from app.services import scene_editor
+
+        model = str(getattr(scene_editor.load_params(task_id), "image_model", "") or "")
+        # Google's models draw with reference pictures themselves.
+        described["available"] = (
+            {"ok": True, "reason": "", "model": model}
+            if material.is_google_model(model) and material.google_image_models()
+            else availability()
+        )
     return described
 
 
@@ -626,7 +634,10 @@ def draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
     params = scene_editor.load_params(task_id)
     template = scene_editor._image_prompt_template(params, None)
     try:
-        endpoint, model = material._openai_image_endpoint()
+        # The video's model draws a new picture (a change is drawn from the
+        # picture, which the image server gives the reference model).
+        with material.drawing_with(getattr(params, "image_model", "")):
+            endpoint, model = material._openai_image_endpoint()
     except ValueError as exc:
         raise CastError(str(exc).strip("\n #")) from exc
     if asked["instruction"]:

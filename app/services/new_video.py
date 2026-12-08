@@ -64,6 +64,11 @@ LANGUAGES = (
 SOURCES = (
     ("openai_image", "AI pictures (image server)", "AI pictures", False),
     ("codex_image", "AI pictures (Codex)", "AI pictures", False),
+    # Drawn by Google's Gemini API. Charged per picture, confirmed by its own
+    # box (confirm_google_charge), not the per-video one of the paid sources.
+    # The video is made as an image-server video drawn by a ``google:`` model
+    # (see build_params), so everything after the form is the same.
+    ("google_image", "Google Gemini pictures (paid)", "AI pictures", False),
     ("pexels", "Pexels", "Stock video", False),
     ("pixabay", "Pixabay", "Stock video", False),
     ("coverr", "Coverr", "Stock video", False),
@@ -79,7 +84,11 @@ SOURCES = (
 SOURCE_IDS = tuple(row[0] for row in SOURCES)
 PAID_SOURCES = tuple(row[0] for row in SOURCES if row[3])
 STOCK_SOURCES = ("pexels", "pixabay", "coverr")
-IMAGE_SOURCES = tuple(image_style_model.IMAGE_STYLE_SOURCES)
+GOOGLE_SOURCE = "google_image"
+#: What a source is made as: Google's pictures are an image-server video
+#: drawn by a ``google:`` model.
+MADE_AS = {GOOGLE_SOURCE: "openai_image"}
+IMAGE_SOURCES = tuple(image_style_model.IMAGE_STYLE_SOURCES) + (GOOGLE_SOURCE,)
 
 #: 表单里每种画风配几张样图：``styles/<id>.jpg``、``<id>-2.jpg``、……
 #: 每一张都是同一个画面按各个画风各画一遍，所以卡片之间比的只有画风。
@@ -87,7 +96,7 @@ STYLE_SAMPLES = 3
 STILL_SOURCES = IMAGE_SOURCES + ("local",)
 #: The sources that can keep a cast: the local image server draws with
 #: reference pictures; nothing else here does.
-CAST_SOURCES = ("openai_image",)
+CAST_SOURCES = ("openai_image", GOOGLE_SOURCE)
 
 ASPECTS = (
     ("9:16", "Portrait 9:16"),
@@ -471,6 +480,10 @@ def form() -> dict:
         "video_aspect": aspects.get(source, dump["video_aspect"]),
         # 设置里是自定义模板时不谎报一个预设：空的就是"按设置来"。
         "image_style": "" if style == image_style_model.IMAGE_STYLE_CUSTOM else style,
+        # The model the pictures are drawn with: config.toml's unless picked.
+        "image_model": material.configured_image_model(),
+        "google_image_model": (material.all_google_image_models() or [""])[0],
+        "confirm_google_charge": False,
         "confirm_charge": False,
         "local_materials": [],
         "review_prompts": bool(ui.get("review_prompts_before_images", True)),
@@ -514,6 +527,21 @@ def form() -> dict:
         {"id": "pictures", "label": "Pictures", "fields": [
             _field("video_source", "Where the pictures come from", "select",
                    options=source_options),
+            # Which model draws this video's pictures, right under where they
+            # come from. A scene that shows the cast is drawn by the one that
+            # takes reference pictures whatever is picked here.
+            _field("image_model", "Picture model", "select",
+                   show={"video_source": ["openai_image"]},
+                   options=material.local_image_model_options()),
+            # Google's own: its models, and its charge said and ticked first,
+            # as for the paid sources below. The video is refused until it is.
+            _field("google_image_model", "Google model", "select",
+                   show={"video_source": [GOOGLE_SOURCE]},
+                   options=material.image_model_options(
+                       material.all_google_image_models())),
+            _field("confirm_google_charge",
+                   "I understand Google charges for every picture of this video",
+                   "bool", warn=True, show={"video_source": [GOOGLE_SOURCE]}),
             _field("confirm_charge",
                    "I understand this source is charged for every video", "bool",
                    show={"video_source": list(PAID_SOURCES)}, warn=True),
@@ -782,6 +810,22 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
             f"{source!r} cannot be started from the editor; the sources "
             f"offered here are {', '.join(SOURCE_IDS)}"
         )
+    if source == GOOGLE_SOURCE:
+        offered = material.all_google_image_models()
+        google_model = str(chosen.get("google_image_model")
+                           or (offered or [""])[0]).strip()
+        if google_model not in offered:
+            raise NewVideoError(f"unknown Google model {google_model!r}")
+        if not material.google_image_key():
+            raise NewVideoError(
+                "Google's pictures need their API key: add it in Settings › "
+                "Google Gemini pictures (paid)")
+        if chosen.get("confirm_google_charge") is not True:
+            raise NewVideoError(
+                "Google charges for every picture; tick the box to confirm "
+                "before starting")
+        params["image_model"] = google_model
+        source = MADE_AS[source]
     params["video_source"] = source
     if source in PAID_SOURCES and chosen.get("confirm_charge") is not True:
         label = {row[0]: row[1] for row in SOURCES}[source]
@@ -815,6 +859,16 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
             raise NewVideoError(f"unknown picture style {style!r}")
         # 钉在这条片子自己的参数上，不写进全局配置：在这里挑的风格只管这一条。
         params["image_prompt_template"] = template
+
+    # This video's own model, like its style: not written into config.toml.
+    model = str(chosen.get("image_model") or "").strip()
+    if model and source == "openai_image" and not material.is_google_model(
+            params.get("image_model")):
+        if material.is_google_model(model):
+            raise NewVideoError(
+                "Google's models are their own source: choose Google Gemini "
+                "pictures (paid) under where the pictures come from")
+        params["image_model"] = model
 
     for name in DIRECT_FIELDS:
         if name in chosen:

@@ -69,6 +69,7 @@ const ui = {
   cutPreview: el("cut-preview"),
   approve: el("approve"), approveCount: el("approve-count"),
   approveNote: el("approve-note"), approveDraw: el("approve-draw"),
+  approveModel: el("approve-model"),
   approveOne: el("approve-one"), approveCast: el("approve-cast"),
   castToggle: el("cast-toggle"),
   libraryToggle: el("library-toggle"), library: el("library"),
@@ -182,6 +183,10 @@ const state = {
   imageStyles: [],
   imageStyle: "",
   imageStylePinned: false,
+  // The image server's models ([{id, label}]) and the one this video is
+  // drawn with; none offered when its pictures come from elsewhere.
+  imageModels: [],
+  imageModel: "",
   // 排队中的重生成。出一张图要几分钟，所以点"重出"只是排队：请求立刻
   // 回来，用户接着点下一张或者去改别处，不用站在那儿等。
   queue: { jobs: [], waiting: 0, running: null, busy: false },
@@ -364,6 +369,8 @@ async function load(taskId) {
     state.imageStyles = data.image_styles || [];
     state.imageStyle = data.image_style || "";
     state.imageStylePinned = !!data.image_style_pinned;
+    state.imageModels = data.image_models || [];
+    state.imageModel = data.image_model || "";
     state.videoSource = data.video_source || "";
     state.selected = state.scenes.length ? 0 : -1;
     state.line = -1;
@@ -420,6 +427,8 @@ async function refresh() {
   state.imageStyles = data.image_styles || [];
   state.imageStyle = data.image_style || "";
   state.imageStylePinned = !!data.image_style_pinned;
+  state.imageModels = data.image_models || [];
+  state.imageModel = data.image_model || "";
   state.videoSource = data.video_source || "";
   state.selected = Math.min(keep, state.scenes.length - 1);
   state.loadedClip = -1;
@@ -722,9 +731,11 @@ function keptLabel(strength) {
 }
 
 async function queueRegeneration(index, keyword, imageStyle, fromPhoto, strength,
-  photo) {
+  photo, imageModel) {
   try {
     const body = { keyword, image_style: imageStyle };
+    // Like the style: "" is the video's model, absent keeps the scene's own.
+    if (imageModel !== undefined && imageModel !== null) body.image_model = imageModel;
     if (fromPhoto) {
       body.from_photo = true;
       // 没选就不发：由服务端用配置里那个值，而不是在这里硬写一个默认。
@@ -1042,6 +1053,7 @@ function drawApprove() {
       + ". Nothing else is drawn, so you can look at the style first.";
   }
   ui.approveDraw.disabled = !!state.busy || left === 0;
+  showApproveModel(!queued && left > 0);
   // 有人已经画过了就写"剩下的"。写"Draw the pictures"会让人以为连已经
   // 画好的那几张也要重来——而那正是最贵的误会。
   ui.approveDraw.textContent = (drawn || queued)
@@ -1110,6 +1122,32 @@ ui.approveDraw.addEventListener("click", async () => {
   startPhotoRound(todo);
 });
 
+/** The model select beside "Draw the pictures": the video's model first,
+    and every other one the editor offers. Shown only when there is a choice
+    and nothing is being drawn. Kept as picked while the banner redraws. */
+function showApproveModel(on) {
+  const select = ui.approveModel;
+  if (!select) return;
+  select.hidden = !on || state.imageModels.length < 2;
+  if (select.hidden) return;
+  const ids = state.imageModels.map((one) => one.id).join("|");
+  if (select.dataset.ids !== ids || select.dataset.video !== state.imageModel) {
+    const keep = select.dataset.video === state.imageModel ? select.value : "";
+    select.innerHTML = "";
+    for (const one of state.imageModels) {
+      const option = document.createElement("option");
+      option.value = one.id;
+      option.textContent = one.id === state.imageModel
+        ? `${one.label} (this video's)` : one.label;
+      select.appendChild(option);
+    }
+    select.value = keep || state.imageModel || state.imageModels[0].id;
+    select.dataset.ids = ids;
+    select.dataset.video = state.imageModel;
+  }
+  select.disabled = !!state.busy;
+}
+
 /** 把还没画的全排进队列。定过照片的那几段照着各自那张照片画（先排），
     其余的照提示词画——哪一段用哪张照片是服务端记着的，这里不用带。 */
 function drawPending(first) {
@@ -1117,9 +1155,13 @@ function drawPending(first) {
   // 开画读的是清单里存着的提示词。框里还有没落盘的那一笔，现在存——
   // 两百张照旧词画完是这一屏最贵的一种错。
   await savePromptEdit();
+  const picked = ui.approveModel && !ui.approveModel.hidden
+    ? ui.approveModel.value : "";
   const result = await call(
-    "POST", `/tasks/${encodeURIComponent(state.taskId)}/scenes/draw`
+    "POST", `/tasks/${encodeURIComponent(state.taskId)}/scenes/draw`,
+    picked && picked !== state.imageModel ? { image_model: picked } : undefined
   );
+  if (picked) state.imageModel = picked;
   await fetchQueue();
   watchQueue();
   const count = (result && result.queued) || 0;
@@ -5652,6 +5694,12 @@ function drawInspector() {
   // 画一张的两条路各占一块，各自的选项紧挨着各自的按钮。
   const drawBox = inspectorGroup(isGenerated(scene) ? "Draw it from the prompt" : "Find another clip");
   if (style) drawBox.append(style.wrap);
+  // Which of the image server's models draws it. Only offered when it has
+  // more than one to pick from.
+  const model = state.imageModels.length > 1
+    ? modelPicker(scene.image_model || "")
+    : null;
+  if (model) drawBox.append(model.wrap);
 
   // 生成新画面是这个面板里最常用的动作：画面不对时要改的通常就是关键词，
   // 改完紧接着就要重出一张。所以它紧贴在关键词下面，而不是和锁定、删除
@@ -5670,7 +5718,9 @@ function drawInspector() {
       keyword.input.value || null,
       // 下拉框在就把它的值发出去，空字符串是"和这条片子一样"，
       // 和"没有下拉框"(null,沿用上次挑的)不是一回事。
-      style ? style.input.value : null
+      style ? style.input.value : null,
+      false, undefined, undefined,
+      model ? model.input.value : null
     );
   });
   drawBox.appendChild(regenerate);
@@ -5964,6 +6014,8 @@ function drawAddForm() {
   // 本来就是"再来一张一样的"，而不是在漫画片子里插一张油画。
   const style = state.imageStyles.length ? stylePicker("") : null;
   if (style) ui.inspBody.append(style.wrap);
+  const model = state.imageModels.length > 1 ? modelPicker("") : null;
+  if (model) ui.inspBody.append(model.wrap);
 
   const create = button("Generate and add", "primary", async () => {
     const term = keyword.input.value.trim();
@@ -5980,6 +6032,7 @@ function drawAddForm() {
           {
             keyword: term,
             image_style: style ? style.input.value : null,
+            image_model: model ? model.input.value : null,
           });
         state.adding = false;
         // 新的一段在末尾，选中它，这样生成完就能直接接着改。
@@ -6079,6 +6132,39 @@ function stylePicker(selected) {
     input.appendChild(option);
   }
   input.value = state.imageStyles.includes(selected) ? selected : "";
+  wrap.append(caption, input);
+  return { wrap, input };
+}
+
+/** The image model dropdown. Empty is "as this video", the model it is
+    drawn with. A scene that shows the cast is drawn by the model that takes
+    reference pictures whichever is picked: the image server sees to it. */
+function modelPicker(selected) {
+  const wrap = document.createElement("div");
+  wrap.className = "field";
+  const caption = document.createElement("label");
+  caption.textContent = "Image model";
+  const input = document.createElement("select");
+  const named = (id) => {
+    const found = state.imageModels.find((one) => one.id === id);
+    return found ? found.label : id;
+  };
+  const same = document.createElement("option");
+  same.value = "";
+  same.textContent = state.imageModel
+    ? `As this video (${named(state.imageModel)})` : "As this video";
+  input.appendChild(same);
+  for (const one of state.imageModels) {
+    const option = document.createElement("option");
+    option.value = one.id;
+    option.textContent = one.label;
+    input.appendChild(option);
+  }
+  input.value = state.imageModels.some((one) => one.id === selected) ? selected : "";
+  wrap.title = "With a model of the local image server, scenes that show "
+    + "the cast are always drawn by Qwen-Image-Edit, which keeps their faces "
+    + "from their pictures. Google's models draw them themselves, and charge "
+    + "for every picture.";
   wrap.append(caption, input);
   return { wrap, input };
 }

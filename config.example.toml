@@ -548,6 +548,16 @@ anthropic_model_name = ""
 gemini_api_key = ""
 gemini_model_name = ""
 
+# Google Gemini pictures: its own key (an AI Studio key, as above), apart from
+# the one above. "Google Gemini pictures (paid)" under where the pictures come
+# from draws a video with it, charged per picture; with the key set, a redraw
+# can pick Google's models too. Which models (Gemini API model ids); empty
+# offers gemini-nano-banana-2.1, gemini-3-pro-image and gemini-3.1-flash-image.
+google_image_api_key = ""
+# google_image_models = ["gemini-nano-banana-2.1"]
+# The resolution: "1K" (the default), "2K" or "4K"; larger costs more.
+# google_image_size = "1K"
+
 # Muse Spark (Meta Model API, OpenAI Chat Completions-compatible).
 # API key: https://dev.meta.ai/docs/authentication
 muse_spark_api_key = ""

@@ -309,14 +309,14 @@ class TestThePicturesOfTheCast:
         assert "stone benches along the sides, dusty ground." in prompt
         for word in ("elders", "reapers", "people", "People"):
             assert word not in prompt
-        assert "Claymation stop-motion style" in prompt
+        assert "claymation stop-motion scene" in prompt
 
-    def test_a_person_is_drawn_with_the_style_sentence_about_people(self, drawn):
+    def test_a_person_is_drawn_in_the_style(self, drawn):
         task_id, sent = drawn
         clay = image_style.template_for_style("claymation")
         with patch.object(scene_editor, "_image_prompt_template", return_value=clay):
             cast.draw(task_id, "maria")
-        assert "People have simple rounded shapes" in sent[0]["prompt"]
+        assert "plasticine figures with visible fingerprints" in sent[0]["prompt"]
 
 
 @pytest.mark.parametrize("description, look", [
@@ -344,7 +344,7 @@ def test_a_place_look_names_no_one(description, look):
         with patch.object(scene_editor, "_image_prompt_template", return_value=clay):
             cast.draw(task_id, "maria")
         prompt = sent[0]["prompt"]
-        assert "Claymation stop-motion style" in prompt
+        assert "claymation stop-motion scene" in prompt
         assert "plain, empty light grey backdrop" in prompt
         assert "clay waves" not in prompt and "painted backdrop" not in prompt
 
@@ -692,7 +692,8 @@ class TestTheForm:
         form = new_video.form()
         field = _fields(form)["consistent_cast"]
         assert field["kind"] == "bool"
-        assert field["show"] == {"video_source": ["openai_image"]}
+        # Google's models draw with the cast's pictures too.
+        assert field["show"] == {"video_source": ["openai_image", "google_image"]}
         assert form["values"]["consistent_cast"] is True
         # On by default, and the editor shows the cast before anything is
         # drawn: behind "More settings", where the first screen stays short.

@@ -46,6 +46,10 @@
   <button id="approve-one" class="btn" hidden>Try one first</button>
   <!-- The cast is approved before the pictures are drawn (editor-cast.js). -->
   <button id="approve-cast" class="btn" hidden>Open the cast</button>
+  <!-- Which model draws them: the video's, or another when it stopped halfway
+       (Google's credit ran out). The one picked is the video's from then on. -->
+  <select id="approve-model" class="approve-model" hidden
+          title="The model that draws what is missing, and this video's pictures from now on"></select>
   <button id="approve-draw" class="btn primary">Draw the pictures</button>
 </div>
 

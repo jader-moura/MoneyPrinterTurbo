@@ -2313,6 +2313,7 @@ canvas.wave {
 }
 .approve-text { flex: 1; font-size: 12px; line-height: 1.45; }
 .approve-text strong { display: block; font-size: 13px; color: #f0dca0; }
+.approve-model { max-width: 220px; font-size: 12px; padding: 5px 6px; }
 .approve .btn { flex: 0 0 auto; }
 
 /* 还没画的那一段。和 .missing（文件不见了）分开：那是出了问题，这是还没

@@ -532,6 +532,21 @@ def pin_image_prompt_template(params) -> str:
     return template
 
 
+def pin_image_model(params) -> str:
+    """The image server's model this video is drawn with, written into its
+    params like its style (``pin_image_prompt_template``): a redraw weeks
+    later draws with the model the video was made with, not whatever
+    config.toml says by then. Only for pictures drawn by the image server."""
+    if str(getattr(params, "video_source", "") or "") != "openai_image":
+        return ""
+    model = str(getattr(params, "image_model", "") or "").strip() or str(
+        config.app.get("openai_image_model", "") or "").strip()
+    if model and not str(getattr(params, "image_model", "") or "").strip():
+        params.image_model = model
+        logger.info(f"image model pinned to this task: {model!r}")
+    return model
+
+
 def generate_terms(task_id, params, video_script):
     logger.info("\n\n## generating video terms")
     video_terms = params.video_terms
@@ -1207,33 +1222,35 @@ def get_video_materials(
             getattr(params, "align_terms_to_narration", False)
         )
         try:
-            downloaded_videos = material.download_videos(
-                task_id=task_id,
-                search_terms=video_terms,
-                source=params.video_source,
-                video_aspect=params.video_aspect,
-                video_concat_mode=(
-                    VideoConcatMode.sequential
-                    if keep_script_order
-                    else params.video_concat_mode
-                ),
-                audio_duration=audio_duration * params.video_count,
-                max_clip_duration=params.video_clip_duration,
-                match_script_order=keep_script_order,
-                image_motion=params.image_motion,
-                # 出片用的画风。和下面重生成读的是同一个值，两者不会分叉。
-                image_prompt_template=resolve_image_prompt_template(params),
-                # 这是"把这条任务铺满旁白"的那一趟,所以上一趟半路断掉时已经
-                # 买下并渲好的画面接着用。新任务的目录是空的,这个开关对它没有
-                # 任何影响;真正用到它的是从素材阶段恢复的那条路。
-                # 编辑器里重生成单张图走的是同一个下载函数但不开这个开关——
-                # 那里要的是照新提示词重画,不是把旧图找回来。
-                continue_unfinished=True,
-                # 素材阶段占用 40%~50%：每下完一个文件推进一次，慢速网络下
-                # 进度条不再长时间停在 40%。
-                progress_callback=_stage_progress_reporter(task_id, 40, 50),
-                **generation_options,
-            )
+            # The model this video is drawn with (``pin_image_model``).
+            with material.drawing_with(getattr(params, "image_model", "")):
+                downloaded_videos = material.download_videos(
+                    task_id=task_id,
+                    search_terms=video_terms,
+                    source=params.video_source,
+                    video_aspect=params.video_aspect,
+                    video_concat_mode=(
+                        VideoConcatMode.sequential
+                        if keep_script_order
+                        else params.video_concat_mode
+                    ),
+                    audio_duration=audio_duration * params.video_count,
+                    max_clip_duration=params.video_clip_duration,
+                    match_script_order=keep_script_order,
+                    image_motion=params.image_motion,
+                    # 出片用的画风。和下面重生成读的是同一个值，两者不会分叉。
+                    image_prompt_template=resolve_image_prompt_template(params),
+                    # 这是"把这条任务铺满旁白"的那一趟,所以上一趟半路断掉时已经
+                    # 买下并渲好的画面接着用。新任务的目录是空的,这个开关对它没有
+                    # 任何影响;真正用到它的是从素材阶段恢复的那条路。
+                    # 编辑器里重生成单张图走的是同一个下载函数但不开这个开关——
+                    # 那里要的是照新提示词重画,不是把旧图找回来。
+                    continue_unfinished=True,
+                    # 素材阶段占用 40%~50%：每下完一个文件推进一次，慢速网络下
+                    # 进度条不再长时间停在 40%。
+                    progress_callback=_stage_progress_reporter(task_id, 40, 50),
+                    **generation_options,
+                )
         except volcengine_seedance.VolcEngineSeedanceError as exc:
             # 未确认状态和已生成但下载失败都对应一个可在方舟控制台恢复的远端
             # 任务。统一从异常携带的 task_id 写入失败状态，避免不同异常分支
@@ -2217,6 +2234,7 @@ def _run_pipeline(
     # 0b. 把这次用的画风钉在参数里，之后的每一步（写画面描述、出图、审片时
     # 重生成）都读它，不再各自去问"现在"的配置。
     pin_image_prompt_template(params)
+    pin_image_model(params)
 
     # 1. Generate script
     if runs("script"):

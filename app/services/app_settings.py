@@ -237,6 +237,9 @@ def groups() -> list:
                  ])},
                 {"id": "loomloom", "label": "Shengsuan Cloud AI video (paid)",
                  "fields": [field("app", "loomloom_api_token", "API key", "secret")]},
+                # Its own key, apart from the voices' Gemini one.
+                {"id": "google_image", "label": "Google Gemini pictures (paid)",
+                 "fields": [field("app", "google_image_api_key", "API key", "secret")]},
             ],
         },
         {

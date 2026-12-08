@@ -166,6 +166,11 @@ class VideoParams(BaseModel):
     # loaded copy of that config -- could draw an oil painting into a
     # comic-book video.
     image_prompt_template: Optional[str] = ""
+    # The image server's model the video's pictures are drawn with, pinned
+    # when the video is made like the style above; "" draws with config.toml's
+    # ``openai_image_model``. A scene that shows the cast is drawn by the model
+    # that takes reference pictures whatever this says (the server picks it).
+    image_model: Optional[str] = ""
     video_concat_mode: Optional[VideoConcatMode] = VideoConcatMode.random
     video_transition_mode: Optional[VideoTransitionMode] = None
     video_clip_duration: int = Field(default=5, ge=1)
@@ -861,6 +866,8 @@ class SceneRegenerateRequest(BaseModel):
 
     keyword: Optional[str] = None
     image_style: Optional[str] = None
+    # This picture only: another model of the image server than the video's.
+    image_model: Optional[str] = Field(default=None, max_length=80)
     from_photo: bool = False
     search: Optional[str] = Field(default="", max_length=200)
     strength: Optional[float] = Field(default=None, gt=0, le=1)
@@ -998,9 +1005,12 @@ class NewVideoRequest(BaseModel):
     # 画面
     video_source: Optional[str] = Field(default=None, max_length=40)
     confirm_charge: Optional[bool] = None
+    confirm_google_charge: Optional[bool] = None
+    google_image_model: Optional[str] = Field(default=None, max_length=120)
     local_materials: Optional[list[str]] = Field(default=None, max_length=200)
     video_aspect: Optional[str] = Field(default=None, max_length=10)
     image_style: Optional[str] = Field(default=None, max_length=40)
+    image_model: Optional[str] = Field(default=None, max_length=80)
     image_motion: Optional[str] = Field(default=None, max_length=20)
     finish_look: Optional[str] = Field(default=None, max_length=40)
     video_clip_duration: Optional[int] = Field(default=None, ge=1, le=15)
@@ -1112,6 +1122,7 @@ class SceneAddRequest(BaseModel):
     narration: Optional[str] = None
     after: Optional[int] = Field(default=None, ge=0)
     image_style: Optional[str] = None
+    image_model: Optional[str] = Field(default=None, max_length=80)
 
 
 class SceneVideoMarkRequest(BaseModel):
@@ -1469,6 +1480,7 @@ class SceneRegenJobData(BaseModel):
     index: int = 0
     keyword: str = ""
     image_style: Optional[str] = None
+    image_model: Optional[str] = None
     state: str = ""
     error: str = ""
     # 排在第几个，1 表示下一个就是它；正在出图的和已经结束的是 0。

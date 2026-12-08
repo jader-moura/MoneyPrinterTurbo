@@ -248,20 +248,15 @@ IMAGE_STYLE_PRESETS = (
         "{term}, 16-bit pixel art, chunky visible pixels, limited colour"
         " palette, retro video game scene, crisp edges",
     ),
-    # Rewritten for Qwen-Image-Edit: see ``_CLAY_TEMPLATE`` for why it reads so.
+    # The user's choice: the original wording, back in place of the Qwen
+    # rewrite (``_CLAY_TEMPLATE``), which is kept as a former wording so the
+    # videos made with it are still claymation and are drawn with this one.
     ImageStyle(
         "claymation",
         "Image Style Claymation",
-        _CLAY_TEMPLATE,
-        former=(
-            "{term}, claymation stop-motion scene, handmade plasticine figures"
-            " with visible fingerprints, miniature set, soft studio lighting",
-        ),
-        if_shown=(
-            (_WATER_WORDS, "The water is sculpted from clay, in rounded clay waves."),
-            (_SKY_WORDS, "The sky is a painted backdrop."),
-        ),
-        of_people=_CLAY_PEOPLE,
+        "{term}, claymation stop-motion scene, handmade plasticine figures"
+        " with visible fingerprints, miniature set, soft studio lighting",
+        former=(_CLAY_TEMPLATE,),
     ),
     ImageStyle(
         "paper_cutout",

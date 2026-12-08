@@ -88,6 +88,7 @@ class _Job:
         "index",
         "keyword",
         "image_style",
+        "image_model",
         "anchor",
         "material",
         "state",
@@ -125,12 +126,16 @@ class _Job:
         kind: str = MATERIAL,
         direction: str = "",
         photo: Any = None,
+        image_model: Optional[str] = None,
     ) -> None:
         self.id = uuid.uuid4().hex[:12]
         self.task_id = task_id
         self.index = index
         self.keyword = keyword
         self.image_style = image_style
+        # The model this picture is drawn by, with the style's three meanings:
+        # None this scene's own, "" the video's, or this one.
+        self.image_model = image_model
         # 排队时这一段的身份（``scene_manifest.scene_id``）。队列排着的时候
         # 用户可能删掉、插入或者重排场景，下标就不再指向同一段画面了，所以
         # 执行前按身份把它找回来。见 ``regenerate_material`` 的 ``expect_scene``。
@@ -194,6 +199,7 @@ class _Job:
             # ``None`` 和 "" 在重生成里不是一回事（沿用这一段上次挑的风格 /
             # 回到任务的风格），所以这里原样带出去，不要折成空字符串。
             "image_style": self.image_style,
+            "image_model": self.image_model,
             # 这个活在重出哪一段的身份。界面拿它去现在的时间线上把那一段
             # 找回来,而不是拿下标去数。
             # The identity of the scene being redrawn, which the UI resolves
@@ -255,6 +261,7 @@ def enqueue(
     strength: Optional[float] = None,
     photo: Any = None,
     follow: str = "",
+    image_model: Optional[str] = None,
 ) -> dict:
     """把一次重生成排进队列，立刻返回。
 
@@ -277,6 +284,7 @@ def enqueue(
         strength=strength,
         photo=photo,
         follow=follow,
+        image_model=image_model,
     )
     with _LOCK:
         _QUEUE.append(job)
@@ -301,6 +309,7 @@ def _material_job(
     strength: Optional[float] = None,
     photo: Any = None,
     follow: str = "",
+    image_model: Optional[str] = None,
 ) -> _Job:
     """一个出图的活，验过的。入队由调用方做——写提示词那条路要把"入队"和
     "这个活完成了"放进同一次加锁里。"""
@@ -323,6 +332,7 @@ def _material_job(
         strength=strength,
         photo=photo,
         follow=follow,
+        image_model=image_model,
     )
 
 
@@ -333,6 +343,7 @@ def enqueue_prompt(
     direction: str = "",
     current: str = "",
     image_style: Optional[str] = None,
+    image_model: Optional[str] = None,
 ) -> dict:
     """把"写这一段的提示词"排进队列。
 
@@ -365,6 +376,7 @@ def enqueue_prompt(
         material=str(scene.get("material") or ""),
         kind=PROMPT,
         direction=str(direction or ""),
+        image_model=image_model,
     )
     with _LOCK:
         _QUEUE.append(job)
@@ -524,7 +536,7 @@ def enqueue_cast_find(task_id: str) -> dict:
     return job.payload(position)
 
 
-def enqueue_pending(task_id: str) -> dict:
+def enqueue_pending(task_id: str, image_model: str | None = None) -> dict:
     """把还没出图的那几段一次全排进队列——用户在提示词那一屏点的"开画"。
 
     一段一个活，不是一个大活：出图本来就是一张一张的，拆开排队用户才能
@@ -540,11 +552,17 @@ def enqueue_pending(task_id: str) -> dict:
     and a failure that does not take the rest down. Everything is validated
     before anything is queued, so an empty prompt is reported on the click
     rather than eighty pictures later.
+
+    ``image_model``, when given, becomes the video's model before anything is
+    queued (``scene_editor.set_video_image_model``): the rest is drawn with
+    another model when the first stops halfway.
     """
     scenes = scene_manifest.load(task_id)["scenes"]
     waiting = scene_manifest.pending_scenes(scenes)
     if not waiting:
         raise SceneError("every scene in this task already has a picture")
+    if str(image_model or "").strip():
+        scene_editor.set_video_image_model(task_id, image_model)
     # The cast first: every member drawn and approved, then the scenes. Drawn
     # before, the scenes that show them would each be drawn with a picture
     # nobody has said yes to.
@@ -963,6 +981,7 @@ def _run_prompt(job: _Job) -> None:
                 job.index,
                 keyword=job.prompt,
                 image_style=job.image_style,
+                image_model=job.image_model,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -1007,6 +1026,7 @@ def _run_material(job: _Job) -> None:
             job.index,
             keyword=job.keyword,
             image_style=job.image_style,
+            image_model=job.image_model,
             expect_scene=job.anchor,
             reference=reference,
             strength=job.strength,

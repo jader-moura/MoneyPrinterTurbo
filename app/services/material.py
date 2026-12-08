@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import io
@@ -6,6 +8,7 @@ import itertools
 import math
 import os
 import random
+import re
 import tempfile
 import threading
 import time
@@ -1455,6 +1458,106 @@ def is_openai_image_enabled(app_config: dict | None = None) -> bool:
     )
 
 
+#: The model a video (or one redraw) asked for, while its pictures are drawn
+#: (``drawing_with``); unset, config.toml's ``openai_image_model``. A context
+#: variable rather than an argument: the request is built several calls below
+#: where the video's settings are known, on paths a cover, a scene and the
+#: whole video share.
+_IMAGE_MODEL: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "image_model", default="")
+
+
+@contextlib.contextmanager
+def drawing_with(model: Any):
+    """Pictures drawn inside are drawn by ``model``; "" or None keeps the
+    one already chosen (or config.toml's)."""
+    chosen = str(model or "").strip()
+    if not chosen:
+        yield
+        return
+    token = _IMAGE_MODEL.set(chosen)
+    try:
+        yield
+    finally:
+        _IMAGE_MODEL.reset(token)
+
+
+def configured_image_model() -> str:
+    return str(config.app.get("openai_image_model", "") or "").strip()
+
+
+#: What the editor calls the local image server's models; any other is shown
+#: by its id.
+IMAGE_MODEL_LABELS = {
+    "qwen-image-edit-2511": "Qwen-Image-Edit 2511",
+    "zimage-turbo": "Z-Image Turbo",
+    "google:gemini-nano-banana-2.1": "Google Nano Banana 2.1 (paid)",
+    "google:gemini-3-pro-image": "Google Nano Banana Pro (paid)",
+    "google:gemini-3.1-flash-image": "Google Nano Banana 2 (paid)",
+}
+
+
+def image_model_options(models: list[str] | None = None) -> list[dict]:
+    """``models`` (``image_models`` by default) as ``[{"id", "label"}]``,
+    for a dropdown."""
+    def label(one):
+        if one in IMAGE_MODEL_LABELS:
+            return IMAGE_MODEL_LABELS[one]
+        if is_google_model(one):
+            return f"Google {one[len(GOOGLE_MODEL_PREFIX):]} (paid)"
+        return one
+
+    listed = image_models() if models is None else models
+    return [{"id": one, "label": label(one)} for one in listed]
+
+
+def local_image_model_options() -> list[dict]:
+    """Only the image server's models (Google is its own picture source in
+    the new-video form)."""
+    return image_model_options(_local_image_models(2.0))
+
+
+#: ``(when, base url, models)`` of the last answer: the editor asks each time
+#: it loads a video, and the image server's list changes only on a restart.
+_MODELS_SEEN: list = [0.0, "", []]
+MODELS_KEPT_SECONDS = 60
+
+
+def image_models(timeout: float = 2.0) -> list[str]:
+    """The models the editor offers: config.toml's first, then what the
+    image server's ``/health`` lists (``models`` and ``alsoDraws``), then
+    Google's (``google_image_models``) when there is a Gemini API key."""
+    local = _local_image_models(timeout)
+    return local + [one for one in google_image_models() if one not in local]
+
+
+def _local_image_models(timeout: float) -> list[str]:
+    """Config.toml's model and the image server's. Only config.toml's when
+    the server does not answer (not kept, so it is asked again next time)."""
+    configured = configured_image_model()
+    found = [configured] if configured else []
+    base_url = str(config.app.get("openai_image_base_url", "") or "").strip()
+    if not base_url:
+        return found
+    when, seen_url, seen = _MODELS_SEEN
+    if seen_url == base_url and time.time() - when < MODELS_KEPT_SECONDS:
+        return found + [one for one in seen if one not in found]
+    root = re.sub(r"/v1/?$", "", base_url.rstrip("/"))
+    try:
+        answer = requests.get(f"{root}/health", timeout=timeout).json()
+    except Exception:  # noqa: BLE001 - an offline server offers what config says
+        return found
+    if not isinstance(answer, dict):
+        return found
+    listed = []
+    for key in ("models", "alsoDraws"):
+        for one in answer.get(key) or []:
+            if isinstance(one, str) and one.strip() and one.strip() not in listed:
+                listed.append(one.strip())
+    _MODELS_SEEN[:] = [time.time(), base_url, listed]
+    return found + [one for one in listed if one not in found]
+
+
 def _openai_image_endpoint() -> tuple[str, str]:
     """
     读取文生图端点与模型名，缺失时抛出带配置指引的错误。
@@ -1468,7 +1571,7 @@ def _openai_image_endpoint() -> tuple[str, str]:
     base_url = (
         str(config.app.get("openai_image_base_url", "") or "").strip().rstrip("/")
     )
-    model = str(config.app.get("openai_image_model", "") or "").strip()
+    model = _IMAGE_MODEL.get() or configured_image_model()
     if not base_url:
         raise ValueError(
             "\n\n##### openai_image_base_url is not set #####\n\n"
@@ -1795,8 +1898,166 @@ def _parse_openai_image_response(
     return None, "image response has neither url nor b64_json"
 
 
+#: A model the editor offers that Google draws, not the image server:
+#: ``google:<Gemini API model id>``. Google charges for every picture.
+GOOGLE_MODEL_PREFIX = "google:"
+#: Google's image models offered when ``google_image_api_key`` is set and
+#: ``google_image_models`` does not list others. Imagen was shut down in
+#: August 2026; these are the "Nano Banana" Gemini models, which also draw
+#: with reference pictures (the cast).
+GOOGLE_IMAGE_MODELS = ("gemini-nano-banana-2.1", "gemini-3-pro-image",
+                       "gemini-3.1-flash-image")
+#: The aspect ratios Google's image models draw; a size is sent as the nearest.
+GOOGLE_ASPECTS = ("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16",
+                  "16:9", "21:9")
+
+
+#: The resolution Google draws at. Said, not left to Google's default (also
+#: 1K today): a larger one costs more per picture, and a video is made at
+#: 1080p at most. ``google_image_size`` in config.toml picks 2K or 4K.
+GOOGLE_IMAGE_SIZE = "1K"
+GOOGLE_IMAGE_SIZES = ("1K", "2K", "4K")
+
+
+def google_image_size() -> str:
+    wanted = str(config.app.get("google_image_size", "") or "").strip().upper()
+    return wanted if wanted in GOOGLE_IMAGE_SIZES else GOOGLE_IMAGE_SIZE
+
+
+def is_google_model(model: Any) -> bool:
+    return str(model or "").startswith(GOOGLE_MODEL_PREFIX)
+
+
+def google_image_key() -> str:
+    """The Gemini API key that draws pictures: its own setting, apart from
+    the voices' ``gemini_api_key``."""
+    return str(config.app.get("google_image_api_key", "") or "").strip()
+
+
+def google_image_models() -> list[str]:
+    """``google:<id>`` for each of Google's models the editor offers; none
+    without a ``google_image_api_key``."""
+    if not google_image_key():
+        return []
+    return all_google_image_models()
+
+
+def all_google_image_models() -> list[str]:
+    """Google's models, key or not (the new-video form lists them and says
+    the key is missing when one is picked)."""
+    listed = config.app.get("google_image_models") or GOOGLE_IMAGE_MODELS
+    if isinstance(listed, str):
+        listed = [one for one in listed.replace(",", " ").split()]
+    return [GOOGLE_MODEL_PREFIX + str(one).strip() for one in listed
+            if str(one).strip()]
+
+
+def _google_aspect(size: Any) -> str:
+    try:
+        width, height = (int(part) for part in str(size).lower().split("x"))
+        wanted = width / height
+    except (ValueError, ZeroDivisionError):
+        return "1:1"
+
+    def apart(ratio: str) -> float:
+        across, down = (int(part) for part in ratio.split(":"))
+        return abs(math.log(wanted) - math.log(across / down))
+
+    return min(GOOGLE_ASPECTS, key=apart)
+
+
+def _request_google_image(payload: dict) -> tuple[bytes | None, str]:
+    """The same request as ``_request_openai_image``'s, drawn by Google's
+    Gemini API (``google_image_api_key``): the prompt, the cast's pictures
+    (``references``) or a photo (``image``) shown with it, at the aspect
+    ratio nearest ``size``. ``(picture bytes, "")`` or ``(None, why)``.
+
+    Billing as for the image endpoint: a request Google may have received and
+    charged for but did not answer is not sent again
+    (``OpenAIImageUnconfirmedError``); a refusal it answered (429, 5xx) is."""
+    from google import genai
+    from google.genai import errors as genai_errors
+    from google.genai import types
+
+    api_key = google_image_key()
+    if not api_key:
+        return None, ("Google's image models need their API key: Settings › "
+                      "Google Gemini pictures (google_image_api_key)")
+    model = str(payload.get("model") or "")[len(GOOGLE_MODEL_PREFIX):]
+    prompt = str(payload.get("prompt") or "")
+    pictures = list(payload.get("references") or [])
+    photo = str(payload.get("image") or "").strip()
+    if photo:
+        pictures.append(photo)
+        if payload.get("follow") != "picture":
+            # The image server is told how much of the photo to keep; Google
+            # is told in words.
+            prompt = ("Draw a new picture from Picture 1, a photo: keep its "
+                      f"composition, subjects and proportions. {prompt}")
+    contents = [
+        types.Part.from_bytes(data=base64.b64decode(one), mime_type=_image_mime(one))
+        for one in pictures
+    ] + [prompt]
+    asked = types.GenerateContentConfig(
+        response_modalities=["IMAGE"],
+        image_config=types.ImageConfig(
+            aspect_ratio=_google_aspect(payload.get("size")),
+            image_size=google_image_size()),
+    )
+    failure = "no request attempt was made"
+    for attempt in range(1, OPENAI_IMAGE_MAX_ATTEMPTS + 1):
+        try:
+            with genai.Client(api_key=api_key) as client:
+                response = client.models.generate_content(
+                    model=model, contents=contents, config=asked)
+        except genai_errors.APIError as exc:
+            code = int(getattr(exc, "code", 0) or 0)
+            failure = f"Google refused the picture ({code}): {getattr(exc, 'message', exc)}"
+            if code in (429, 500, 502, 503, 504) and attempt < OPENAI_IMAGE_MAX_ATTEMPTS:
+                time.sleep(OPENAI_IMAGE_RETRY_BACKOFF_SECONDS[
+                    min(attempt - 1, len(OPENAI_IMAGE_RETRY_BACKOFF_SECONDS) - 1)])
+                continue
+            return None, failure
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            raise OpenAIImageUnconfirmedError(
+                "unconfirmed Google image request (no retry to avoid double "
+                f"billing): {type(exc).__name__}: {str(exc).replace(api_key, '***')}"
+            ) from exc
+        for candidate in getattr(response, "candidates", None) or []:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                data = getattr(getattr(part, "inline_data", None), "data", None)
+                if data:
+                    return bytes(data), ""
+        said = ""
+        try:
+            said = (response.text or "").strip()
+        except Exception:  # noqa: BLE001 - no text either
+            pass
+        blocked = getattr(getattr(response, "prompt_feedback", None), "block_reason", None)
+        reasons = [str(getattr(one, "finish_reason", "") or "")
+                   for one in getattr(response, "candidates", None) or []]
+        return None, ("Google drew no picture"
+                      + (f" (blocked: {blocked})" if blocked else "")
+                      + (f" (finished: {', '.join(reasons)})" if any(reasons) else "")
+                      + (f": {said[:300]}" if said else ""))
+    return None, failure
+
+
+def _image_mime(b64: str) -> str:
+    head = base64.b64decode(b64[:16] + "=" * (-len(b64[:16]) % 4))
+    if head.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if head.startswith(b"RIFF"):
+        return "image/webp"
+    return "image/png"
+
+
 def _request_openai_image(endpoint: str, payload: dict) -> tuple[bytes | None, str]:
     """
+    A model of Google's (``google:...``) is drawn by Google instead
+    (``_request_google_image``).
+
     调用 OpenAI 兼容 /images/generations 接口，带退避重试与 key 轮换。
 
     429/5xx 按临时故障退避重试；401/403 只有在配置了多个 key 时才重试
@@ -1811,6 +2072,8 @@ def _request_openai_image(endpoint: str, payload: dict) -> tuple[bytes | None, s
     API Key 允许为空：完全本地的 ComfyUI/SD 网关通常不需要鉴权，为空时
     不发送 Authorization 头。
     """
+    if is_google_model(payload.get("model")):
+        return _request_google_image(payload)
     api_keys = config.app.get("openai_image_api_keys")
     if isinstance(api_keys, (list, tuple)):
         configured_keys = [k for k in api_keys if str(k or "").strip()]

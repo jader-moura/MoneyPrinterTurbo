@@ -90,22 +90,24 @@ class TestStyleTemplateRoundTrip(unittest.TestCase):
 
 
 class TestARewrittenPreset(unittest.TestCase):
-    """A preset rewritten because its old wording drew the wrong look: videos
-    pinned to the old text are still that preset, and draw with the new text."""
+    """Claymation is back to its first wording, by the user's choice: videos
+    pinned to the Qwen rewrite are still claymation, and draw with the first."""
 
-    OLD_CLAY = ("{term}, claymation stop-motion scene, handmade plasticine figures"
-                " with visible fingerprints, miniature set, soft studio lighting")
+    CLAY = ("{term}, claymation stop-motion scene, handmade plasticine figures"
+            " with visible fingerprints, miniature set, soft studio lighting")
+    REWRITE = image_style._CLAY_TEMPLATE
 
-    def test_a_former_wording_is_still_its_preset(self):
-        self.assertEqual(image_style.style_for_template(self.OLD_CLAY), "claymation")
-        self.assertEqual(image_style.style_for_template(f" {self.OLD_CLAY}\n"), "claymation")
+    def test_claymation_is_its_first_wording(self):
+        self.assertEqual(image_style.template_for_style("claymation"), self.CLAY)
 
-    def test_a_former_wording_draws_with_the_current_one(self):
-        self.assertEqual(image_style.current_template(self.OLD_CLAY),
-                         image_style.template_for_style("claymation"))
-        prompt = material._openai_image_prompt("a stone bridge", self.OLD_CLAY)
-        self.assertTrue(prompt.startswith("a stone bridge. Claymation stop-motion style"))
-        self.assertIn("tabletop miniature", prompt)
+    def test_the_rewrite_is_still_its_preset(self):
+        self.assertEqual(image_style.style_for_template(self.REWRITE), "claymation")
+        self.assertEqual(image_style.style_for_template(f" {self.REWRITE}\n"), "claymation")
+
+    def test_the_rewrite_draws_with_the_first_wording(self):
+        self.assertEqual(image_style.current_template(self.REWRITE), self.CLAY)
+        prompt = material._openai_image_prompt("a stone bridge", self.REWRITE)
+        self.assertEqual(prompt, self.CLAY.format(term="a stone bridge"))
 
     def test_any_other_template_is_left_as_it_is(self):
         self.assertEqual(image_style.current_template("  {term}, my own style "),
@@ -117,46 +119,18 @@ class TestARewrittenPreset(unittest.TestCase):
         self.assertEqual(len(former), len(set(former)))
         self.assertFalse(set(former) & current)
 
-    def test_a_term_with_its_own_full_stop_is_not_doubled(self):
-        prompt = material._openai_image_prompt(
-            "a fisherman at sunset.", image_style.template_for_style("claymation"))
-        self.assertIn("a fisherman at sunset. Claymation", prompt)
-        self.assertNotIn("..", prompt)
-
     def test_the_instruction_to_redraw_a_photo_reads_cleanly(self):
-        said = material._restyle_instruction(image_style.template_for_style("claymation"))
-        self.assertTrue(said.startswith(
-            "Redraw this exact image in this style: Claymation stop-motion style: "
-            "the whole picture is a handmade tabletop miniature."), said)
-        self.assertTrue(said.endswith(
-            "not like a digital render. Keep the same composition, subjects and poses."), said)
+        said = material._restyle_instruction(self.CLAY)
+        self.assertEqual(said, "Redraw this exact image in this style: claymation"
+                         " stop-motion scene, handmade plasticine figures with visible"
+                         " fingerprints, miniature set, soft studio lighting. Keep the"
+                         " same composition, subjects and poses.")
 
 
 class TestSaidOnlyOfWhatIsShown(unittest.TestCase):
-    """Claymation's water and sky are clay only in pictures that have them:
-    said of every picture, the sentence put a clockmaker's workshop on a
-    beach, and clay waves at the feet of a cast member on a plain backdrop."""
-
-    CLAY = image_style.template_for_style("claymation")
-    WATER = "The water is sculpted from clay, in rounded clay waves."
-    SKY = "The sky is a painted backdrop."
-
-    def prompt(self, term, template=None, **how):
-        return material._openai_image_prompt(term, template or self.CLAY, **how)
-
-    def test_a_picture_of_nobody_is_not_told_how_people_look(self):
-        """Said of an empty road, it put two little figures on it."""
-        empty = self.prompt("A dusty road through dry hills at sunset", nobody=True)
-        self.assertNotIn("People", empty)
-        self.assertIn("handmade tabletop miniature. Everything it shows", empty)
-        self.assertIn("visible fingerprints", self.prompt("a road"))
-        self.assertTrue(empty.endswith(self.SKY))
-        self.assertNotIn("  ", empty)
-
-    def test_the_people_a_scene_names_are_made_with_care(self):
-        """Villagers no cast member stands for came out as rough lumps."""
-        prompt = self.prompt("a judge listening to a small gathering of villagers")
-        self.assertIn("each with a distinct face of their own", prompt)
+    """No preset adds sentences about what a picture shows any more (the
+    clay water and sky went with the rewrite), and a scene with the cast
+    still keeps everyone to one scale."""
 
     def test_a_scene_with_the_cast_keeps_everyone_to_one_scale(self):
         prompt = material._with_references_prompt(
@@ -164,58 +138,23 @@ class TestSaidOnlyOfWhatIsShown(unittest.TestCase):
         self.assertTrue(prompt.endswith(material._SAME_SCALE))
         self.assertIn("as the scene says. Everyone is to the same scale", prompt)
 
-    def test_the_people_sentence_is_in_the_template(self):
-        style = next(one for one in image_style.IMAGE_STYLE_PRESETS
-                     if one.style_id == "claymation")
-        self.assertIn(style.of_people, style.template)
+    def test_claymation_says_nothing_of_water_or_sky(self):
+        clay = image_style.template_for_style("claymation")
+        self.assertEqual(
+            material._openai_image_prompt("a fisherman on a pier at sunset", clay),
+            clay.format(term="a fisherman on a pier at sunset"))
+
+    def test_a_picture_of_nobody_keeps_a_style_without_a_people_sentence(self):
+        clay = image_style.template_for_style("claymation")
+        self.assertEqual(image_style.for_nobody(clay), clay)
         self.assertEqual(image_style.for_nobody("{term}, oil painting"),
                          "{term}, oil painting")
 
-    def test_the_template_itself_names_neither(self):
-        self.assertNotIn("water", self.CLAY.lower())
-        self.assertNotIn("sky", self.CLAY.lower())
-
-    def test_a_room_is_told_nothing_of_water_or_sky(self):
-        prompt = self.prompt("A clockmaker at his workbench, his workshop at night")
-        self.assertNotIn(self.WATER, prompt)
-        self.assertNotIn(self.SKY, prompt)
-        self.assertTrue(prompt.endswith("not like a digital render"))
-
-    def test_a_harbour_at_sunset_is_told_both_after_the_style(self):
-        prompt = self.prompt("A fisherman on a pier at sunset, boats behind him.")
-        self.assertTrue(prompt.endswith(f"not like a digital render. {self.WATER} {self.SKY}"),
-                        prompt)
-
-    def test_each_is_told_on_its_own(self):
-        self.assertIn(self.WATER, self.prompt("a RIVER in the forest"))
-        self.assertNotIn(self.SKY, self.prompt("a RIVER in the forest"))
-        self.assertIn(self.SKY, self.prompt("a field under a starry sky"))
-        self.assertNotIn(self.WATER, self.prompt("a field under a starry sky"))
-
-    def test_words_are_matched_whole(self):
-        for term in ("a seashell on a desk", "a raincoat", "a sunlit kitchen",
-                     "a skyscraper lobby", "a movie star", "a Portuguese bakery"):
-            with self.subTest(term=term):
-                prompt = self.prompt(term)
-                self.assertNotIn(self.WATER, prompt)
-                self.assertNotIn(self.SKY, prompt)
-
-    def test_a_subject_alone_is_told_neither(self):
-        prompt = self.prompt("a sailor in a boat at sunset", alone=True)
-        self.assertNotIn(self.WATER, prompt)
-        self.assertNotIn(self.SKY, prompt)
-
-    def test_a_video_pinned_to_the_former_wording_is_told_them_too(self):
-        prompt = self.prompt("a harbour", TestARewrittenPreset.OLD_CLAY)
-        self.assertIn("tabletop miniature", prompt)
-        self.assertTrue(prompt.endswith(self.WATER))
-
-    def test_other_styles_have_no_such_sentences(self):
+    def test_no_style_has_such_sentences(self):
         for style in image_style.IMAGE_STYLE_PRESETS:
-            if style.style_id != "claymation":
-                with self.subTest(style=style.style_id):
-                    self.assertEqual(
-                        image_style.shown_sentences(style.template, "a harbour at sunset"), "")
+            with self.subTest(style=style.style_id):
+                self.assertEqual(
+                    image_style.shown_sentences(style.template, "a harbour at sunset"), "")
         self.assertEqual(image_style.shown_sentences("{term}, my own", "the sea"), "")
 
     def test_every_sentence_has_words_and_ends_a_sentence(self):

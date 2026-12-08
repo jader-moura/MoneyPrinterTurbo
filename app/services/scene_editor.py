@@ -145,6 +145,30 @@ def load_params(task_id: str) -> VideoParams:
         raise SceneError(f"saved parameters are not usable: {exc}") from exc
 
 
+def set_video_image_model(task_id: str, model: str) -> str:
+    """Draw this video's pictures with ``model`` from now on: what is still
+    missing, and every redraw that does not pick its own. Kept in the task's
+    own parameters (``task.pin_image_model``), never in config.toml. For when
+    a model stops working halfway, as Google's does when the credit runs out.
+    """
+    model = str(model or "").strip()
+    offered = material.image_models()
+    if model not in offered:
+        raise SceneError(
+            f"{model!r} is not a picture model this editor offers; choose one "
+            f"of {', '.join(offered) or 'none (no image server answers)'}")
+    payload = scene_manifest.load_raw(task_id)
+    params = payload.get("params")
+    if not isinstance(params, dict):
+        raise SceneError("this task has no saved parameters")
+    if params.get("image_model") == model:
+        return model
+    if not task_artifacts.patch_script_data(task_id, params={**params, "image_model": model}):
+        raise SceneError("could not save the picture model of this video")
+    logger.info(f"task {task_id} is drawn with {model} from now on")
+    return model
+
+
 def _scenes_or_fail(task_id: str) -> list[dict]:
     scenes = scene_manifest.load(task_id)["scenes"]
     if not scenes:
@@ -935,6 +959,7 @@ def regenerate_material(
     *,
     keyword: str | None = None,
     image_style: str | None = None,
+    image_model: str | None = None,
     expect_scene: str | None = None,
     reference: Any = None,
     strength: float | None = None,
@@ -985,6 +1010,12 @@ def regenerate_material(
             style = str(scene.get("image_style") or "").strip()
         else:
             style = str(image_style).strip()
+        # The model, the same three ways: None keeps this scene's own choice,
+        # "" goes back to the video's, a model is this picture's and kept.
+        if image_model is None:
+            drawn_by = str(scene.get("image_model") or "").strip()
+        else:
+            drawn_by = str(image_model).strip()
         # 身份，不是文件名：占位场景还没有文件。
         anchor = str(expect_scene or "") or scene_manifest.scene_id(scene)
         # The pictures of the cast members this scene shows, which it is drawn
@@ -1028,6 +1059,7 @@ def regenerate_material(
             term,
             what=f"scene {position}",
             image_style=style,
+            image_model=drawn_by,
             reference=reference,
             strength=kept,
             follow=follow,
@@ -1062,6 +1094,11 @@ def regenerate_material(
                 scene["image_style"] = style
             else:
                 scene.pop("image_style", None)
+        if image_model is not None:
+            if drawn_by:
+                scene["image_model"] = drawn_by
+            else:
+                scene.pop("image_model", None)
         scene["material"] = new_path
         scene["kind"] = scene_manifest.material_kind(new_path)
         scene["source"] = source
@@ -1242,6 +1279,7 @@ def _produce_material(
     what: str,
     advice: str = "replace this scene with your own file instead",
     image_style: str | None = None,
+    image_model: str | None = None,
     reference: Any = None,
     strength: float | None = None,
     follow: str = "",
@@ -1299,26 +1337,31 @@ def _produce_material(
             else ""
         )
     )
+    # This picture's model, or the video's (``task.pin_image_model``), or
+    # config.toml's for a video made before videos had one.
+    model = str(image_model or "").strip() or str(
+        getattr(params, "image_model", "") or "").strip()
     try:
-        produced = material.download_videos(
-            task_id=task_id,
-            search_terms=[term],
-            source=source,
-            video_aspect=VideoAspect(
-                getattr(params, "video_aspect", None) or VideoAspect.portrait
-            ),
-            # 顺序模式让它按关键词顺序逐个取，单关键词时就是"取一个"。
-            video_concat_mode=VideoConcatMode.sequential,
-            # 只要覆盖一段片长，避免为一个场景取回一整批素材。
-            audio_duration=float(clip_duration),
-            max_clip_duration=clip_duration,
-            match_script_order=True,
-            image_motion=getattr(params, "image_motion", None) or "zoom",
-            # 画风跟着任务走（或者跟着用户这次挑的走），不跟着全局配置走。
-            image_prompt_template=prompt_template,
-            # 照着一张真实照片重画这一张。没有底图时这两项不出现在请求里。
-            **starting_from,
-        )
+        with material.drawing_with(model):
+            produced = material.download_videos(
+                task_id=task_id,
+                search_terms=[term],
+                source=source,
+                video_aspect=VideoAspect(
+                    getattr(params, "video_aspect", None) or VideoAspect.portrait
+                ),
+                # 顺序模式让它按关键词顺序逐个取，单关键词时就是"取一个"。
+                video_concat_mode=VideoConcatMode.sequential,
+                # 只要覆盖一段片长，避免为一个场景取回一整批素材。
+                audio_duration=float(clip_duration),
+                max_clip_duration=clip_duration,
+                match_script_order=True,
+                image_motion=getattr(params, "image_motion", None) or "zoom",
+                # 画风跟着任务走（或者跟着用户这次挑的走），不跟着全局配置走。
+                image_prompt_template=prompt_template,
+                # 照着一张真实照片重画这一张。没有底图时这两项不出现在请求里。
+                **starting_from,
+            )
     except Exception as exc:
         # 供应商失败必须点名是谁失败了，不能静默换源，也不能留下半条清单。
         raise SceneError(f"{source} failed to produce a material: {exc}") from exc
@@ -1341,6 +1384,7 @@ def add_scene(
     narration: str = "",
     after: Any = None,
     image_style: str | None = None,
+    image_model: str | None = None,
 ) -> dict:
     """按关键词生成一段新画面，插进时间线。
 
@@ -1359,6 +1403,7 @@ def add_scene(
     _require_idle(task_id)
     term = str(keyword or "").strip()
     style = str(image_style or "").strip()
+    drawn_by = str(image_model or "").strip()
     with _editing(task_id):
         scenes = scene_manifest.load(task_id)["scenes"]
         # 插在哪一段后面，同样按身份认：出图这几分钟里时间线可能变了，光记
@@ -1379,6 +1424,7 @@ def add_scene(
         what="a new scene",
         advice="add your own file as a scene instead",
         image_style=style,
+        image_model=drawn_by,
     )
 
     scene = {
@@ -1393,6 +1439,8 @@ def add_scene(
     }
     if style:
         scene["image_style"] = style
+    if drawn_by:
+        scene["image_model"] = drawn_by
     with _editing(task_id):
         scenes = scene_manifest.load(task_id)["scenes"]
         position = (
@@ -2536,6 +2584,15 @@ def describe(task_id: str, endpoint: str = "", *, with_timing: bool = False) -> 
     payload["image_styles"] = (
         list(image_style_model.image_style_ids()) if supports_style else []
     )
+    # The image server's models a redraw can pick, and the one this video is
+    # drawn with: its own (``task.pin_image_model``), or config.toml's for a
+    # video made before videos had one. None to pick from other sources.
+    drawn_here = str(getattr(params, "video_source", "") or "") == "openai_image"
+    payload["image_models"] = material.image_model_options() if drawn_here else []
+    payload["image_model"] = (
+        str(getattr(params, "image_model", "") or "").strip()
+        or material.configured_image_model()
+    ) if drawn_here else ""
     # 这条片子叫什么。顶栏要显示它：开着三个标签页的时候，一串 uuid 说不出
     # 哪个是哪个。
     payload["subject"] = str(getattr(params, "video_subject", "") or "").strip()

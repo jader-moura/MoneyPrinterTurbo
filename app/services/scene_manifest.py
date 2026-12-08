@@ -361,6 +361,10 @@ def _normalise_scene(raw: Any, index: int) -> dict:
     style = str(record.get("image_style") or "").strip()
     if style:
         scene["image_style"] = style
+    # The model this scene was last drawn with when it is not the video's.
+    model = str(record.get("image_model") or "").strip()
+    if model:
+        scene["image_model"] = model
     # 这一段自己挑过的转场。空（不存在）表示"跟整条片子一样"，这和显式选了
     # "none"（这一刀不要转场）不是一回事，所以用"有才带"而不是补默认值。
     transition = str(record.get("transition") or "").strip()
@@ -552,7 +556,7 @@ def _normalise_history(raw: Any) -> list[dict]:
             continue
         kept.pop(name, None)
         entry = {"material": name}
-        for key in ("keyword", "image_style", "source"):
+        for key in ("keyword", "image_style", "image_model", "source"):
             value = str(item.get(key) or "").strip()
             if value:
                 entry[key] = value
@@ -593,7 +597,7 @@ def remember_material(scene: dict) -> bool:
     if not name:
         return False
     entry: dict = {"material": name, "at": round(time.time(), 3)}
-    for key in ("keyword", "image_style", "source"):
+    for key in ("keyword", "image_style", "image_model", "source"):
         value = str(scene.get(key) or "").strip()
         if value:
             entry[key] = value

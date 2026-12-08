@@ -633,6 +633,7 @@ def add_scene(
             narration=body.narration or "",
             after=body.after,
             image_style=body.image_style,
+            image_model=body.image_model,
         ),
     )
     return utils.get_response(200, _scene_payload(task_id, scene["index"]))
@@ -1599,16 +1600,21 @@ def mark_scene_video(
     summary="Approve the prompts and draw every picture still missing",
 )
 def draw_pending_scenes(
-    request: Request, task_id: str = Path(..., description="Task ID")
+    request: Request, task_id: str = Path(..., description="Task ID"),
+    image_model: Optional[str] = Body(None, embed=True, max_length=120),
 ):
     """用户在提示词那一屏点的"开画"。
 
     路由放在 ``/scenes/{index}`` 之前：``draw`` 会被那条带下标的路由吃掉。
+
+    ``image_model``: draw what is missing (and the video from now on) with
+    this model instead of the video's.
     """
     request_id = base.get_task_id(request)
     _require_task(task_id, request_id)
     return utils.get_response(
-        200, _handle(task_id, request_id, lambda: scene_regen_queue.enqueue_pending(task_id))
+        200, _handle(task_id, request_id, lambda: scene_regen_queue.enqueue_pending(
+            task_id, image_model=image_model))
     )
 
 
@@ -2231,6 +2237,7 @@ def queue_scene_material(
             index,
             keyword=body.keyword,
             image_style=body.image_style,
+            image_model=body.image_model,
             photo=in_its_frame(chosen_photo()),
             # 照着一张真实照片重画。排进队列里而不是同步做：搜图加出图是
             # 分钟级的，而队列那边本来就一张一张地画、一张一张地报进度。
@@ -2268,6 +2275,7 @@ def regenerate_scene_material(
             index,
             keyword=body.keyword,
             image_style=body.image_style,
+            image_model=body.image_model,
             strength=body.strength,
             follow=str(body.follow or ""),
             reference=(
