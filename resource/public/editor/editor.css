@@ -2745,8 +2745,19 @@ canvas.wave {
 }
 .lang-chip.on { border-color: var(--accent); background: var(--accent-soft); }
 .lang-chip .made { color: var(--clip-sel); margin-left: 4px; }
-#lang-pick {
-  flex: 0 1 220px;
+/* The language the video is in over the one to make it in. */
+.lang-pair {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 10px;
+  align-items: center;
+  margin: 8px 0;
+  font-size: 13px;
+}
+#lang-texts-box summary { cursor: pointer; font-size: 12px; color: var(--muted); margin: 6px 0; }
+.script-panel #lang-subtitle-text { width: 100%; font-size: 12px; }
+#lang-source.missing { border-color: var(--warn); }
+#lang-source, #lang-pick {
   padding: 5px 8px;
   background: var(--panel);
   color: inherit;

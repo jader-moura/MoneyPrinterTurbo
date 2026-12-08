@@ -3,14 +3,17 @@
 /* ---------- the same video again in another language ----------
 
    A finished video is most of the way to the same video in another language:
-   the pictures stay, what is said and what is written changes. This panel
-   does it in the order the work is done:
+   the pictures, clips, effects, music and sounds stay; what is said and what
+   is written changes. The panel asks, in order:
 
-     1. the script, the titles and the YouTube text are translated by the
-        model, and shown beside the original to be corrected;
-     2. the translated script is recorded somewhere else and the recording is
-        uploaded here;
-     3. the video is made: a video of its own in "My videos", with each
+     - the language the video is in (kept in the video: one made before this
+       was asked has none) and the one to make it in. Choosing the second
+       has the titles, the cards and the text for YouTube translated at once;
+     1. those translations, to read and correct;
+     2. the narration: a recording the user already has, uploaded here;
+     3. subtitles, only if wanted: they need the words the recording says,
+        pasted or translated from the script;
+     4. the video, made as a video of its own in "My videos", with each
         picture, title and card put on its own words in the new narration.
 
    The translation is kept with the video (by the server), so the panel can be
@@ -23,16 +26,21 @@
 const lang = {
   task: "",      // the video the panel was last filled for
   info: null,    // GET /languages
-  code: "",      // the language being worked on
+  code: "",      // the language being made
   draft: null,   // GET /languages/<code>
   timer: 0,
   made: null,    // what the last "make" answered: {task_id, name, notes}
+  asked: {},     // languages whose translation was started by choosing them
 };
 
 const langEl = (id) => document.getElementById(id);
 
 function langPath(rest) {
   return `/tasks/${encodeURIComponent(state.taskId)}/languages${rest || ""}`;
+}
+
+function langCode() {
+  return langPath(`/${encodeURIComponent(lang.code)}`);
 }
 
 function langSay(message, kind) {
@@ -52,6 +60,7 @@ async function openLanguages() {
     lang.code = "";
     lang.draft = null;
     lang.made = null;
+    lang.asked = {};
     // What is on the panel is another video's: take it off before asking.
     drawLanguageDraft();
   }
@@ -82,9 +91,24 @@ async function loadLanguages() {
   if (langBusy()) watchLanguageJob();
 }
 
-/** The languages there are, the ones this video has, and where it came from. */
+function fillLanguageList(select, empty, languages) {
+  if (select.options.length === languages.length + 1) return;
+  select.innerHTML = "";
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = empty;
+  select.appendChild(none);
+  for (const one of languages) {
+    const option = document.createElement("option");
+    option.value = one.code;
+    option.textContent = one.name;
+    select.appendChild(option);
+  }
+}
+
+/** The two languages, the versions this video has, and where it came from. */
 function drawLanguages() {
-  const info = lang.info || { languages: [], versions: [] };
+  const info = lang.info || { languages: [], versions: [], source: { code: "" } };
   const origin = langEl("lang-origin");
   origin.hidden = !info.of;
   origin.textContent = "";
@@ -103,20 +127,12 @@ function drawLanguages() {
     }
   }
 
+  const source = langEl("lang-source");
+  fillLanguageList(source, "Not set — choose it", info.languages);
+  source.value = (info.source && info.source.code) || "";
+  source.classList.toggle("missing", !source.value);
   const pick = langEl("lang-pick");
-  if (pick.options.length !== info.languages.length + 1) {
-    pick.innerHTML = "";
-    const none = document.createElement("option");
-    none.value = "";
-    none.textContent = "Choose a language…";
-    pick.appendChild(none);
-    for (const one of info.languages) {
-      const option = document.createElement("option");
-      option.value = one.code;
-      option.textContent = one.name;
-      pick.appendChild(option);
-    }
-  }
+  fillLanguageList(pick, "Choose a language…", info.languages);
   pick.value = lang.code;
 
   const chips = langEl("lang-versions");
@@ -148,13 +164,27 @@ async function chooseLanguage(code) {
   langSay("");
   drawLanguages();
   drawLanguageDraft();
-  if (code) await loadLanguageDraft();
+  if (!code) return;
+  const source = lang.info && lang.info.source && lang.info.source.code;
+  if (source && source === code) {
+    langSay("That is the language this video is already in.", "warn");
+    return;
+  }
+  await loadLanguageDraft();
+  // What is written on the video is translated as soon as the language is
+  // chosen; once per language, so that a wording the model left out does
+  // not have it asked again and again.
+  if (lang.draft && lang.draft.missing && !langBusy() && !lang.asked[code]) {
+    lang.asked[code] = true;
+    startLanguageJob("/translate", { again: false, script: false },
+      `Translating the titles and the YouTube text into ${lang.draft.name}…`);
+  }
 }
 
 async function loadLanguageDraft() {
   const code = lang.code;
   try {
-    const draft = await call("GET", langPath(`/${encodeURIComponent(code)}`));
+    const draft = await call("GET", langCode());
     if (code !== lang.code) return;
     lang.draft = draft;
   } catch (error) {
@@ -163,8 +193,8 @@ async function loadLanguageDraft() {
   drawLanguageDraft();
 }
 
-/** One row: the original on the left, its translation to correct on the
-    right. A correction is saved when the box is left. */
+/** One row: the original over its translation, to correct. A correction is
+    saved when the box is left. */
 function languageRow(kind, row) {
   const node = document.createElement("div");
   node.className = "lang-row";
@@ -201,8 +231,7 @@ function languageRow(kind, row) {
     const to = box.value.trim();
     if (to === row.to) return;
     try {
-      const draft = await call("PUT", langPath(`/${encodeURIComponent(lang.code)}`),
-        { [kind]: [{ from: row.from, to }] });
+      const draft = await call("PUT", langCode(), { [kind]: [{ from: row.from, to }] });
       row.to = to;
       box.classList.toggle("missing", !to);
       // Only the numbers: redrawing the rows would take the box being typed in.
@@ -222,23 +251,17 @@ function languageRow(kind, row) {
 
 function drawLanguageDraft() {
   const draft = lang.draft;
-  const box = langEl("lang-draft");
-  const translated = !!draft && (draft.lines.some((row) => row.to)
-    || draft.texts.some((row) => row.to));
-  box.hidden = !translated;
-  langEl("lang-translate").textContent = translated ? "Translate what is missing" : "Translate";
-  if (!translated) {
+  langEl("lang-draft").hidden = !draft;
+  if (!draft) {
     drawLanguageSteps();
     return;
   }
   const texts = langEl("lang-texts");
-  const lines = langEl("lang-lines");
   texts.innerHTML = "";
-  lines.innerHTML = "";
   for (const row of draft.texts) texts.appendChild(languageRow("texts", row));
-  for (const row of draft.lines) lines.appendChild(languageRow("lines", row));
-  // Opened by itself only when a sentence in it needs looking at.
-  langEl("lang-script").open = draft.lines.some((row) => !row.to);
+  langEl("lang-subtitles").checked = !!draft.subtitles;
+  // The user's own text, or else the translated script, to start from.
+  langEl("lang-subtitle-text").value = draft.subtitle_text || draft.script || "";
   langEl("lang-audio").value = "";
   drawLanguageSteps();
 }
@@ -248,31 +271,52 @@ function drawLanguageSteps() {
   const draft = lang.draft;
   const busy = langBusy();
   langEl("lang-pick").disabled = busy;
-  langEl("lang-translate").disabled = busy || !lang.code
-    || (!!draft && draft.missing === 0 && draft.lines.length > 0);
+  langEl("lang-source").disabled = busy;
   if (!draft) return;
   const name = draft.name;
+  const translating = busy && lang.info.job.kind === "translate";
+
   const missing = langEl("lang-missing");
-  missing.textContent = draft.missing
-    ? `${draft.missing} sentence(s) or title(s) are not translated yet (the boxes `
-      + "outlined in yellow). Write them in, or press Translate what is missing."
-    : `Everything is translated into ${name}. Read it through and correct what `
-      + "you want; a correction is saved when you leave its box.";
-  missing.className = "hint" + (draft.missing ? " warn" : "");
-  langEl("lang-copy").disabled = !draft.script;
+  const total = draft.texts.length;
+  missing.textContent = !total
+    ? "This video has no titles, cards or YouTube text to translate."
+    : translating ? "Being translated…"
+    : draft.missing
+      ? `${draft.missing} of ${total} are not translated yet (outlined in yellow). `
+        + "Write them in, or translate them again."
+      : `All ${total} are translated into ${name}.`;
+  missing.className = "hint" + (draft.missing && !translating ? " warn" : "");
+  langEl("lang-texts-summary").textContent = `Read and correct the ${total} translation(s)`;
+  langEl("lang-texts-box").hidden = !total;
+  if (draft.missing && !translating) langEl("lang-texts-box").open = true;
   langEl("lang-again").disabled = busy;
+
   const audio = langEl("lang-audio-note");
   audio.className = "hint";
   audio.textContent = draft.audio
     ? `Uploaded: ${draft.audio.name} (${fmt(draft.audio.seconds)}). Choose a file to replace it.`
-    : "No recording uploaded yet.";
+    : `Choose the narration recorded in ${name}.`;
+
+  const subtitles = langEl("lang-subtitles").checked;
+  langEl("lang-subtitle-box").hidden = !subtitles;
+  const text = langEl("lang-subtitle-text").value.trim();
+  const fill = langEl("lang-fill-script");
+  fill.disabled = busy || draft.lines_missing === 0;
+  fill.textContent = draft.lines_missing === 0 ? "The script is translated" : "Translate the script";
+  const subNote = langEl("lang-subtitle-note");
+  subNote.textContent = draft.lines_missing === 0 && draft.subtitle_text
+    ? "Your own text is used. Empty the box to use the translated script."
+    : "";
+
   const make = langEl("lang-make");
   make.textContent = draft.version ? `Make the ${name} video again` : `Make the ${name} video`;
-  make.disabled = busy || !!draft.missing || !draft.audio;
-  make.title = draft.missing ? "Translate everything first."
+  const why = draft.missing ? "Translate the titles and the YouTube text first."
     : !draft.audio ? "Upload the narration first."
-    : draft.version ? "Makes another video from this translation; the one made before stays."
+    : subtitles && !text ? "Give the subtitles a text, or turn them off."
     : "";
+  make.disabled = busy || !!why;
+  make.title = why || (draft.version
+    ? "Makes another video from this translation; the one made before stays." : "");
   const open = langEl("lang-open");
   open.hidden = !draft.version;
   open.textContent = `Open the ${name} video`;
@@ -288,7 +332,7 @@ function drawLanguageSteps() {
   }
 }
 
-/** The bar under the language box, while the server translates or makes. */
+/** The bar under the languages, while the server translates or makes. */
 function drawLanguageJob() {
   const job = lang.info && lang.info.job;
   const running = !!job && job.state === "running";
@@ -329,7 +373,8 @@ function watchLanguageJob() {
       lang.made = job.result;
       langSay(`The ${job.name} video is made. It is in My videos.`);
     } else if (job.kind === "translate") {
-      const left = job.result ? job.result.missing : 0;
+      const result = job.result || {};
+      const left = (result.missing || 0) + (result.script ? result.lines_missing || 0 : 0);
       langSay(left ? `Translated; ${left} could not be and are left for you.` : "Translated.",
         left ? "warn" : "");
     }
@@ -344,11 +389,24 @@ async function startLanguageJob(path, body, saying) {
   }
   langSay(saying);
   try {
-    const job = await call("POST", langPath(`/${encodeURIComponent(lang.code)}${path}`), body);
+    const job = await call("POST", langCode() + path, body);
     lang.info = { ...(lang.info || { languages: [], versions: [] }), job };
     langSay("");
     drawLanguageJob();
     watchLanguageJob();
+  } catch (error) {
+    langSay(String(error.message || error), "error");
+  }
+}
+
+async function saveLanguageDraft(fields) {
+  try {
+    const draft = await call("PUT", langCode(), fields);
+    if (lang.draft) {
+      lang.draft.subtitles = draft.subtitles;
+      lang.draft.subtitle_text = draft.subtitle_text;
+    }
+    drawLanguageSteps();
   } catch (error) {
     langSay(String(error.message || error), "error");
   }
@@ -359,8 +417,17 @@ langEl("languages-toggle").addEventListener("click", () => {
 });
 langEl("languages-close").addEventListener("click", closeLanguages);
 langEl("lang-pick").addEventListener("change", (event) => chooseLanguage(event.target.value));
-langEl("lang-translate").addEventListener("click",
-  () => startLanguageJob("/translate", { again: false }, "Starting…"));
+langEl("lang-source").addEventListener("change", async (event) => {
+  const code = event.target.value;
+  if (!code) return;
+  try {
+    lang.info = await call("PUT", langPath(), { source: code });
+    drawLanguages();
+    langSay(`Saved: this video is in ${lang.info.source.name}.`);
+  } catch (error) {
+    langSay(String(error.message || error), "error");
+  }
+});
 langEl("lang-again").addEventListener("click", () => {
   // Corrections made by hand would be written over: only on a second press.
   const button = langEl("lang-again");
@@ -369,14 +436,28 @@ langEl("lang-again").addEventListener("click", () => {
     button.textContent = "Press again: it replaces your corrections";
     setTimeout(() => {
       button.dataset.sure = "";
-      button.textContent = "Translate it all again";
+      button.textContent = "Translate them all again";
     }, 4000);
     return;
   }
   button.dataset.sure = "";
-  button.textContent = "Translate it all again";
-  startLanguageJob("/translate", { again: true }, "Starting…");
+  button.textContent = "Translate them all again";
+  startLanguageJob("/translate", { again: true, script: false }, "Starting…");
 });
+langEl("lang-subtitles").addEventListener("change", (event) => {
+  drawLanguageSteps();
+  saveLanguageDraft({ subtitles: event.target.checked });
+});
+langEl("lang-subtitle-text").addEventListener("input", drawLanguageSteps);
+langEl("lang-subtitle-text").addEventListener("change", (event) => {
+  const text = event.target.value.trim();
+  // The translated script shown unchanged is not kept as the user's own:
+  // a later correction of the translation still reaches the subtitles.
+  const own = lang.draft && text === (lang.draft.script || "").trim() ? "" : text;
+  saveLanguageDraft({ subtitle_text: own });
+});
+langEl("lang-fill-script").addEventListener("click",
+  () => startLanguageJob("/translate", { again: false, script: true }, "Starting…"));
 langEl("lang-make").addEventListener("click",
   () => startLanguageJob("/make", undefined, "Starting…"));
 langEl("lang-open").addEventListener("click", () => {
@@ -385,23 +466,14 @@ langEl("lang-open").addEventListener("click", () => {
     load(lang.draft.version);
   }
 });
-langEl("lang-copy").addEventListener("click", async () => {
-  const note = langEl("lang-copied");
-  try {
-    await navigator.clipboard.writeText(lang.draft.script);
-    note.textContent = "Copied.";
-  } catch {
-    note.textContent = "The browser did not allow copying; select the sentences instead.";
-  }
-  setTimeout(() => { note.textContent = ""; }, 3000);
-});
 langEl("lang-audio").addEventListener("change", async (event) => {
   const file = event.target.files && event.target.files[0];
   if (!file || !lang.code) return;
   const note = langEl("lang-audio-note");
   note.textContent = `Uploading ${file.name}…`;
   try {
-    lang.draft = await upload(langPath(`/${encodeURIComponent(lang.code)}/audio`), file);
+    const draft = await upload(langCode() + "/audio", file);
+    if (lang.draft) lang.draft.audio = draft.audio;
     event.target.value = "";
     drawLanguageSteps();
     loadLanguages();
@@ -418,14 +490,14 @@ langEl("lang-forget").addEventListener("click", async () => {
     button.textContent = "Press again to discard";
     setTimeout(() => {
       button.dataset.sure = "";
-      button.textContent = "Discard translation";
+      button.textContent = "Discard";
     }, 4000);
     return;
   }
   button.dataset.sure = "";
-  button.textContent = "Discard translation";
+  button.textContent = "Discard";
   try {
-    lang.info = await call("DELETE", langPath(`/${encodeURIComponent(lang.code)}`));
+    lang.info = await call("DELETE", langCode());
     lang.code = "";
     lang.draft = null;
     drawLanguages();

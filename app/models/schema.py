@@ -1416,12 +1416,24 @@ class LanguageDraftRequest(BaseModel):
 
     lines: Optional[List[LanguageWording]] = Field(default=None, max_length=5000)
     texts: Optional[List[LanguageWording]] = Field(default=None, max_length=2000)
+    #: Whether the new video shows subtitles, and their text (empty: the
+    #: translation of the script).
+    subtitles: Optional[bool] = None
+    subtitle_text: Optional[str] = Field(default=None, max_length=200000)
 
 
 class LanguageTranslateRequest(BaseModel):
-    """``again`` translates everything over, not only what is missing."""
+    """``again`` translates everything over, not only what is missing;
+    ``script`` translates the script too, not only what is written."""
 
     again: bool = False
+    script: bool = False
+
+
+class LanguageSourceRequest(BaseModel):
+    """The language a video is in, as a code of the Languages panel."""
+
+    source: str = Field(min_length=2, max_length=12)
 
 
 class PublishThumbnailTextRequest(BaseModel):

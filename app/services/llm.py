@@ -1,3 +1,4 @@
+import bisect
 import json
 import logging
 import math
@@ -2382,6 +2383,137 @@ def translate_lines(
         if progress is not None:
             progress(min(1.0, (begin + len(places)) / len(wanted)))
     return translated
+
+
+#: How many sentences one matching request carries. A local model reads only
+#: the end of a long request (Ollama keeps about 4000 tokens unless told
+#: otherwise): 231 sentences at once came back with the first 155 unanswered.
+_ALIGN_CHUNK = 15
+#: How far past where the chunk is expected to end its pieces are offered,
+#: as a share of what it is expected to take.
+_ALIGN_MARGIN = 1.0
+
+
+def _alignment_request(sentences: List[str], first_sentence: int,
+                       pieces: List[str], first_piece: int, language: str) -> str:
+    original = "\n".join(
+        f"{first_sentence + offset}. {' '.join(str(text).split())}"
+        for offset, text in enumerate(sentences))
+    heard = "\n".join(
+        f"{first_piece + offset}. {' '.join(str(text).split())}"
+        for offset, text in enumerate(pieces))
+    last_sentence = first_sentence + len(sentences) - 1
+    last_piece = first_piece + len(pieces) - 1
+    return f"""
+# Role: Matching a narration to its translation
+
+## Goal
+A narrated video was recorded again in {language}. Below are some sentences of
+the original script (A, numbered {first_sentence} to {last_sentence}), and a
+stretch of what was heard in the {language} recording, cut into pieces (B,
+numbered {first_piece} to {last_piece}). The recording says the same things in
+the same order, though not word for word: a translation may join, split,
+shorten or reword sentences. The stretch of B may begin a little before the
+first sentence of A and go on past the last one.
+
+For every sentence of A, say which piece of B it BEGINS in: the piece where
+the {language} recording starts saying what that sentence says. Compare what
+they MEAN, not their numbers: sentence 20 is not piece 20.
+
+## Rules
+1. One answer for each sentence of A, in order, from {first_sentence} to {last_sentence}.
+2. The pieces never go backwards: a sentence never begins in a piece before
+   the piece the sentence before it begins in. Two sentences may begin in the
+   same piece when the translation joined them.
+3. When a sentence of A is not said in this stretch of B, answer 0 for it.
+
+### A. The original script
+{original}
+
+### B. What the {language} recording says
+{heard}
+
+### How To Answer
+A JSON array of strings and nothing else, one for each sentence of A:
+"<sentence of A>: <piece of B>", like "{first_sentence}: {first_piece}".
+""".strip()
+
+
+def _forward_only(placed: List[Optional[int]]) -> List[Optional[int]]:
+    """Keep the most places that never go backwards (the longest run that
+    does not decrease); the others are forgotten. One wrong answer early on
+    then costs that answer, not every answer after it."""
+    known = [(at, piece) for at, piece in enumerate(placed) if piece is not None]
+    if not known:
+        return list(placed)
+    tails: List[int] = []        # the smallest last piece of a run of each length
+    tail_at: List[int] = []      # where in ``known`` that run ends
+    before = [-1] * len(known)   # the entry of ``known`` before each in its run
+    for index, (_, piece) in enumerate(known):
+        length = bisect.bisect_right(tails, piece)
+        if length == len(tails):
+            tails.append(piece)
+            tail_at.append(index)
+        else:
+            tails[length] = piece
+            tail_at[length] = index
+        before[index] = tail_at[length - 1] if length else -1
+    kept = set()
+    index = tail_at[-1]
+    while index != -1:
+        kept.add(known[index][0])
+        index = before[index]
+    return [piece if at in kept else None for at, piece in enumerate(placed)]
+
+
+def align_sentences(
+    sentences: List[str], pieces: List[str], language: str, *, app_config=None,
+    progress=None,
+) -> List[Optional[int]]:
+    """For each of ``sentences`` (a script), the index of the piece of
+    ``pieces`` (what was heard in a recording of its translation) where it
+    begins to be said, or ``None`` when the model did not place it or says
+    it is not said. The places never go backwards.
+
+    Asked a few sentences at a time, each time with the pieces where they
+    can be: from where the sentences before them were found, to a little
+    past where they are expected to end. ``progress`` is called with the
+    share done. A provider's own error is raised as
+    :class:`TermGenerationError`.
+    """
+    if not sentences or not pieces:
+        return [None] * len(sentences)
+    placed: List[Optional[int]] = [None] * len(sentences)
+    per_sentence = len(pieces) / len(sentences)
+    cursor = 0
+    for begin in range(0, len(sentences), _ALIGN_CHUNK):
+        chunk = sentences[begin: begin + _ALIGN_CHUNK]
+        expected_end = round((begin + len(chunk)) * per_sentence)
+        span = len(chunk) * per_sentence * (1 + _ALIGN_MARGIN)
+        low = max(0, min(cursor, len(pieces) - 1))
+        high = min(len(pieces), max(low + 4, round(low + span), expected_end + 4))
+        answers = _request_terms(
+            _alignment_request(chunk, begin + 1, pieces[low:high], low + 1, language),
+            app_config)
+        for answer in answers:
+            found = _ANSWER_NUMBER.match(str(answer or ""))
+            if not found:
+                continue
+            at = int(found.group(1)) - 1
+            piece = re.match(r"\s*(\d+)", found.group(2))
+            if not begin <= at < begin + len(chunk) or not piece or placed[at] is not None:
+                continue
+            number = int(piece.group(1)) - 1
+            if low <= number < high:
+                placed[at] = number
+        found_here = [piece for piece in placed[begin: begin + len(chunk)]
+                      if piece is not None]
+        # The next chunk goes on from the last sentence found here; when
+        # none was, from where this chunk was expected to end.
+        cursor = max(found_here) if found_here else max(cursor, expected_end)
+        if progress is not None:
+            progress(min(1.0, (begin + len(chunk)) / len(sentences)))
+    return _forward_only(placed)
 
 
 def improve_image_prompt(

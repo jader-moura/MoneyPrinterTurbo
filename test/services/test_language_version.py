@@ -2,9 +2,14 @@
 
 Pinned here:
 
-* the script is translated sentence by sentence and kept by its own words,
-  so a later edit of the script only needs its new sentences translated, and
-  a mark for the recording (``[pause: 2s]``) stays where it was;
+* what is written on the video is translated as soon as a language is
+  chosen; the script only when it is asked for (for subtitles), sentence by
+  sentence and kept by its own words, so a later edit of the script only
+  needs its new sentences translated, and a mark for the recording
+  (``[pause: 2s]``) stays where it was;
+* the narration is a recording made elsewhere, in its own words: each
+  original sentence is found in it by the piece of it where it begins;
+* subtitles only when asked for, timed by their words in the recording;
 * an answer of the model lands on the line whose number it carries, never on
   its neighbour;
 * the new video is a video of its own: the pictures are copied, the original
@@ -15,6 +20,7 @@ Pinned here:
 * what cannot work is refused before anything is made, and says why.
 """
 
+import dataclasses
 import json
 import re
 from unittest.mock import patch
@@ -118,16 +124,38 @@ def _uploaded(task_id, storage):
     return language_version.keep_audio(task_id, "es", "abc.mp3", "narracion.mp3")
 
 
-def _made(task_id, storage, heard=None):
-    _translated(task_id)
+#: Where each of the three sentences begins among the pieces of ``SAID``:
+#: the first is said over the first two.
+PLACES = [0, 2, 3]
+HEARD_SCRIPT = " ".join(text for text, _, _ in SAID)
+
+
+def _written_translated(task_id):
+    language_version.save(
+        task_id, "es", texts=[{"from": old, "to": new} for old, new in WRITTEN.items()]
+        + [{"from": "Nine hikers\n\n1959", "to": "Nueve excursionistas\n\n1959"}])
+
+
+def _made(task_id, storage, heard=None, places=PLACES, *, script=False, **draft):
+    """The video made from a recording of its own words: only what is
+    written is translated, unless ``script``."""
+    if script:
+        _translated(task_id)
+    else:
+        _written_translated(task_id)
+    if draft:
+        language_version.save(task_id, "es", **draft)
     _uploaded(task_id, storage)
 
     def seconds(path):
         return NEW_SECONDS if "custom-audio" in str(path) else 30.0
 
+    aligned = (patch.object(llm, "align_sentences", side_effect=places)
+               if isinstance(places, Exception)
+               else patch.object(llm, "align_sentences", return_value=places))
     with patch.object(recording, "listen", return_value=heard or _heard()), \
             patch.object(language_version.voice_service, "get_audio_duration",
-                         side_effect=seconds):
+                         side_effect=seconds), aligned:
         return language_version.make(task_id, "es")
 
 
@@ -201,14 +229,26 @@ class TestTheDraft:
         assert [row["from"] for row in found["lines"]] == list(SPANISH)
         assert {row["from"] for row in found["texts"]} == {
             *WRITTEN, "Nine hikers\n\n1959"}
-        assert found["missing"] == len(found["lines"]) + len(found["texts"])
+        # Only what is written is needed; the script only for subtitles.
+        assert found["missing"] == len(found["texts"])
+        assert found["lines_missing"] == len(found["lines"])
         assert found["script"] == "" and found["audio"] is None
+        assert found["subtitles"] is False and found["subtitle_text"] == ""
+
+    def test_by_itself_only_what_is_written_is_translated(self, task_root):
+        task_id = _video(task_root)
+        asked, answer = _answering()
+        with patch.object(llm, "_generate_response", side_effect=answer):
+            found = language_version.translate(task_id, "es")
+        assert found["missing"] == 0 and found["lines_missing"] == len(SPANISH)
+        assert not any(old in asked_line for asked_line in sum(asked, [])
+                       for old in SPANISH)
 
     def test_the_model_translates_it_and_it_is_kept(self, task_root):
         task_id = _video(task_root)
         asked, answer = _answering()
         with patch.object(llm, "_generate_response", side_effect=answer):
-            found = language_version.translate(task_id, "es")
+            found = language_version.translate(task_id, "es", script=True)
         assert found["missing"] == 0
         assert found["script"] == " ".join(f"ES {old}" for old in SPANISH)
         by_words = {row["from"]: row["to"] for row in found["texts"]}
@@ -225,7 +265,7 @@ class TestTheDraft:
         scene_manifest.patch_script(task_id, " ".join(LINES) + " Nobody knows why.")
         asked, answer = _answering()
         with patch.object(llm, "_generate_response", side_effect=answer):
-            found = language_version.translate(task_id, "es")
+            found = language_version.translate(task_id, "es", script=True)
         assert asked == [["Nobody knows why."]]
         assert found["lines"][0]["to"] == SPANISH[found["lines"][0]["from"]]
         assert found["lines"][-1]["to"] == "ES Nobody knows why."
@@ -238,11 +278,83 @@ class TestTheDraft:
             {"from": "It is human remains.", "to": ""}])
         by_words = {row["from"]: row["to"] for row in found["lines"]}
         assert by_words["He starts to dig."] == "Se pone a cavar."
-        assert by_words["It is human remains."] == "" and found["missing"] == 1
+        assert by_words["It is human remains."] == "" and found["lines_missing"] == 1
 
     def test_a_language_it_does_not_know_is_refused(self, task_root):
         with pytest.raises(language_version.LanguageError, match="not a language"):
             language_version.draft(_video(task_root), "klingon")
+
+    def test_the_subtitle_choice_and_text_are_kept(self, task_root):
+        task_id = _video(task_root)
+        language_version.save(task_id, "es", subtitles=True, subtitle_text="  Hola. ")
+        found = language_version.draft(task_id, "es")
+        assert (found["subtitles"], found["subtitle_text"]) == (True, "Hola.")
+
+
+class TestTheVideosOwnLanguage:
+    def test_a_video_made_without_one_has_none_until_it_is_said(self, task_root):
+        task_id = _video(task_root)
+        assert language_version.describe(task_id)["source"] == {"code": "", "name": ""}
+        found = language_version.set_source_language(task_id, "pt")
+        assert found["source"] == {"code": "pt", "name": "Portuguese"}
+        # Written the way the new-video form writes it, with a region.
+        assert scene_manifest.load_raw(task_id)["params"]["video_language"] == "pt-BR"
+
+    def test_one_written_with_a_region_is_read_as_its_language(self, task_root):
+        task_id = _video(task_root)
+        language_version.set_source_language(task_id, "en")
+        assert language_version.source_language(task_id) == "en"
+
+
+class TestFindingTheSentencesInTheRecording:
+    def test_a_recording_is_cut_where_a_sentence_ends_or_the_speaker_stops(self):
+        heard = [(0.0, 0.5, "Hola,"), (0.5, 1.0, "amigos."), (1.0, 1.5, "Vamos"),
+                 (2.5, 3.0, "ya")]
+        assert language_version.pieces_of(heard) == [
+            (0.0, 1.0, "Hola, amigos."), (1.0, 1.5, "Vamos"), (2.5, 3.0, "ya")]
+        assert [text for _, _, text in language_version.pieces_of(
+            heard, at_commas=True)] == ["Hola,", "amigos.", "Vamos", "ya"]
+
+    def test_each_sentence_has_the_pieces_up_to_where_the_next_begins(self):
+        pieces = [(0, 1, "a"), (1, 2, "b"), (2, 3, "c"), (3, 4, "d")]
+        # The second sentence was joined to the first; the fourth not found.
+        found = language_version.heard_sentences([0, 0, 2, None, 3], pieces)
+        assert found == [[(0, 1, "a"), (1, 2, "b")], [], [(2, 3, "c")], [],
+                         [(3, 4, "d")]]
+
+    def test_the_model_places_each_sentence_and_never_backwards(self):
+        answer = json.dumps(["1: 1", "2: 8", "3: 2", "4: 0", "5: 4", "6: 99"])
+        with patch.object(llm, "_generate_response", return_value=answer):
+            found = llm.align_sentences(
+                ["one", "two", "three", "four", "five", "six"],
+                [f"p{n}" for n in range(1, 9)], "Spanish")
+        # 2 in piece 8 is the one mistake: only it is forgotten, not the
+        # sentences after it. 4 is not said; 6 names a piece there is not.
+        assert found == [0, None, 1, None, 3, None]
+
+    def test_a_long_script_is_asked_a_few_sentences_at_a_time(self):
+        """A local model reads only the end of a long request: 231 sentences
+        at once came back with the first 155 unanswered."""
+        sentences = [f"sentence {n}" for n in range(1, 41)]
+        pieces = [f"piece {n}" for n in range(1, 81)]
+        asked = []
+
+        def answer(prompt, *args, **kwargs):
+            numbers = [int(n) for n in re.findall(r"^(\d+)\. sentence", prompt, re.MULTILINE)]
+            offered = [int(n) for n in re.findall(r"^(\d+)\. piece", prompt, re.MULTILINE)]
+            asked.append((numbers, offered))
+            # Each sentence is said over two pieces.
+            return json.dumps([f"{n}: {2 * n - 1}" for n in numbers])
+
+        with patch.object(llm, "_generate_response", side_effect=answer):
+            found = llm.align_sentences(sentences, pieces, "Portuguese")
+        assert found == [2 * n for n in range(40)]
+        assert len(asked) == 3 and all(len(numbers) <= 15 for numbers, _ in asked)
+        # Each request offers a stretch of the pieces, numbered as in the
+        # whole recording, from where the sentences before were found.
+        (_, first), (_, second), _ = asked
+        assert first[0] == 1 and len(first) < len(pieces)
+        assert second[0] == 29 and 31 in second
 
 
 class TestMakingTheVideo:
@@ -257,7 +369,10 @@ class TestMakingTheVideo:
         saved = scene_manifest.load_raw(new_id)
         assert saved["language_version"]["of"] == task_id
         assert saved["language_version"]["language"] == "es"
-        assert saved["script"] == " ".join(SPANISH.values())
+        # Its script is what its recording says.
+        assert saved["script"] == HEARD_SCRIPT
+        assert saved["params"]["video_language"] == "es-ES"
+        assert saved["params"]["subtitle_enabled"] is False
         assert saved["audio_duration"] == NEW_SECONDS and not saved["audio_stale"]
         # Nothing in it points back into the original's folder.
         assert task_id not in json.dumps({**saved, "language_version": None})
@@ -279,6 +394,28 @@ class TestMakingTheVideo:
             text for text, _, _ in SAID]
         assert [scene["narration"] for scene in manifest["scenes"]] == [
             text for text, _, _ in SAID]
+
+    def test_the_cuts_keep_the_timelines_clock_when_the_words_drift_from_it(
+            self, task_root, storage):
+        """The speech model can time the original's words seconds away from
+        the subtitle file, which the timeline is cut on (seen: 4.5 seconds
+        into a 13-minute video). Moved on the words' clock, a cut lands a
+        sentence early or late."""
+        task_id = _video(task_root)
+        source = str(task_root / task_id)
+        real = language_version._words_of
+
+        def drifting(params, subtitle, audio, folder):
+            words = real(params, subtitle, audio, folder)
+            if folder != source:
+                return words
+            return [dataclasses.replace(word, start=word.start + 1.5, end=word.end + 1.5)
+                    for word in words]
+
+        with patch.object(language_version, "_words_of", side_effect=drifting):
+            new_id = _made(task_id, storage)["task_id"]
+        durations = [scene["duration"] for scene in scene_manifest.load(new_id)["scenes"]]
+        assert durations == [3.5, 4.5, 4.0, 8.0]
 
     def test_the_title_the_card_and_the_sounds_are_on_the_same_words(
             self, task_root, storage):
@@ -302,29 +439,56 @@ class TestMakingTheVideo:
         assert saved["publish"]["title"] == "paso"
         assert saved["publish"]["tags"] == ["Diátlov"]
 
-    def test_it_is_refused_while_a_sentence_is_not_translated(self, task_root, storage):
+    def test_with_subtitles_their_text_is_shown_timed_by_the_recording(
+            self, task_root, storage):
+        new_id = _made(_video(task_root), storage, script=True, subtitles=True)["task_id"]
+        saved = scene_manifest.load_raw(new_id)
+        assert saved["params"]["subtitle_enabled"] is True
+        assert saved["script"] == " ".join(SPANISH.values())
+        cues = scene_manifest.narration_segments(new_id)
+        assert cues[0]["text"].startswith("La tienda") and cues[0]["start"] == 0.0
+        assert [cue["start"] for cue in cues if cue["text"].startswith("Empieza")] == [8.0]
+
+    def test_subtitles_that_are_not_what_the_recording_says_are_refused(
+            self, task_root, storage):
         task_id = _video(task_root)
-        _translated(task_id)
-        language_version.save(task_id, "es", [{"from": "He starts to dig.", "to": ""}])
+        with pytest.raises(language_version.LanguageError, match="not what the recording"):
+            _made(task_id, storage, subtitles=True,
+                  subtitle_text="Esto no tiene nada que ver con el guion.")
+        assert [path.name for path in task_root.iterdir()] == [task_id]
+        assert not any((storage / "language_versions").iterdir())
+
+    def test_when_the_sentences_cannot_be_found_the_pictures_are_spread_evenly(
+            self, task_root, storage):
+        made = _made(_video(task_root), storage,
+                     places=llm.TermGenerationError("no model"))
+        durations = [scene["duration"] for scene in
+                     scene_manifest.load(made["task_id"])["scenes"]]
+        # 30 seconds of the original over 20 of the new one.
+        assert durations == pytest.approx([1.6, 2.4, 2.0, 14.0])
+        assert any("spread evenly" in note for note in made["notes"])
+
+    def test_it_is_refused_while_a_title_is_not_translated(self, task_root, storage):
+        task_id = _video(task_root)
+        _written_translated(task_id)
+        language_version.save(task_id, "es", texts=[{"from": "Leader", "to": ""}])
         _uploaded(task_id, storage)
-        with pytest.raises(language_version.LanguageError, match="1 sentence"):
+        with pytest.raises(language_version.LanguageError, match="1 title"):
+            language_version.make(task_id, "es")
+
+    def test_subtitles_with_no_text_are_refused(self, task_root, storage):
+        task_id = _video(task_root)
+        _written_translated(task_id)
+        language_version.save(task_id, "es", subtitles=True)
+        _uploaded(task_id, storage)
+        with pytest.raises(language_version.LanguageError, match="no text for them"):
             language_version.make(task_id, "es")
 
     def test_it_is_refused_without_a_recording(self, task_root):
         task_id = _video(task_root)
-        _translated(task_id)
+        _written_translated(task_id)
         with pytest.raises(language_version.LanguageError, match="upload the narration"):
             language_version.make(task_id, "es")
-
-    def test_a_recording_of_another_text_is_refused_and_nothing_is_left(
-            self, task_root, storage):
-        task_id = _video(task_root)
-        other = [(float(at), at + 0.5, word) for at, word in enumerate(
-            "esto no tiene nada que ver con el guion".split())]
-        with pytest.raises(language_version.LanguageError, match="another text"):
-            _made(task_id, storage, heard=other)
-        assert [path.name for path in task_root.iterdir()] == [task_id]
-        assert not any((storage / "language_versions").iterdir())
 
 
 class TestTheRoutes:
@@ -342,7 +506,8 @@ class TestTheRoutes:
                     f"/api/v1/tasks/{task_id}/languages").json()["data"]["job"]
                 if job["state"] != "running":
                     break
-        assert (job["state"], job["error"], job["result"]) == ("done", "", {"missing": 0})
+        assert (job["state"], job["error"]) == ("done", "")
+        assert job["result"] == {"missing": 0, "lines_missing": len(SPANISH), "script": False}
         found = client.get(f"/api/v1/tasks/{task_id}/languages/es").json()["data"]
         assert found["name"] == "Spanish" and found["missing"] == 0
 
@@ -356,6 +521,15 @@ class TestTheRoutes:
             row["to"] for row in saved.json()["data"]["lines"]]
         assert client.get(
             f"/api/v1/tasks/{task_id}/languages/klingon").status_code == 400
+
+    def test_the_language_the_video_is_in_is_saved(self, task_root):
+        task_id = _video(task_root)
+        client = TestClient(asgi.app)
+        saved = client.put(f"/api/v1/tasks/{task_id}/languages", json={"source": "pt"})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["data"]["source"] == {"code": "pt", "name": "Portuguese"}
+        assert client.put(f"/api/v1/tasks/{task_id}/languages",
+                          json={"source": "klingon"}).status_code == 400
 
 
 class TestThePage:

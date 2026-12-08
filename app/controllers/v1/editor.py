@@ -57,6 +57,7 @@ from app.models.schema import (
     TitleCardRequest,
     DirectionItemRequest,
     LanguageDraftRequest,
+    LanguageSourceRequest,
     LanguageTranslateRequest,
     LinePauseRequest,
     SceneMapRequest,
@@ -3008,6 +3009,24 @@ def list_languages(request: Request, task_id: str = Path(..., description="Task 
         200, _handle(task_id, request_id, lambda: language_version.describe(task_id)))
 
 
+@router.put(
+    "/tasks/{task_id}/languages",
+    summary="Say which language this video is in",
+)
+def set_video_language(
+    request: Request,
+    body: LanguageSourceRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    """Kept in the video's ``video_language``: a video made before it was
+    asked for has none."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: language_version.set_source_language(task_id, body.source)))
+
+
 @router.get(
     "/tasks/{task_id}/languages/{language}",
     summary="The translation of this video into one language, to read and correct",
@@ -3039,7 +3058,8 @@ def translate_language(
     _require_task(task_id, request_id)
     return utils.get_response(200, _handle(
         task_id, request_id,
-        lambda: language_version.start_translating(task_id, language, again=body.again)))
+        lambda: language_version.start_translating(
+            task_id, language, again=body.again, script=body.script)))
 
 
 @router.put(
@@ -3061,7 +3081,8 @@ def save_language_draft(
 
     return utils.get_response(200, _handle(
         task_id, request_id, lambda: language_version.save(
-            task_id, language, rows(body.lines), rows(body.texts))))
+            task_id, language, rows(body.lines), rows(body.texts),
+            subtitles=body.subtitles, subtitle_text=body.subtitle_text)))
 
 
 @router.post(

@@ -12,15 +12,16 @@ What it makes
 -------------
 A video of its own in the library, made from this one:
 
-* the same pictures and clips, copied (nothing is drawn again);
-* the script translated sentence by sentence, to read and correct before
-  anything is made;
-* a narration in that language, recorded elsewhere from the translated script
-  and uploaded here;
+* the same pictures, clips, effects, music and sounds, copied (nothing is
+  drawn again);
+* the narration in that language: a recording the user already has, uploaded
+  here, said in their own words;
 * each picture held for as long as *its* words take in the new recording;
-* the title, the title cards, the stats and the timeline strip translated and
-  put back on the words they were on;
-* the YouTube title, description, tags and the words on the thumbnail.
+* the title, the title cards, the stats and the timeline strip translated
+  (as soon as the language is chosen) and put back on the words they were on;
+* the YouTube title, description, tags and the words on the thumbnail;
+* subtitles only when asked for, from a text the user gives or a translation
+  of the script; without them the new video shows none.
 
 It is an ordinary video from then on: anything can still be changed in the
 editor, and it is rendered with the same button.
@@ -30,12 +31,15 @@ How the pictures find their words again
 Nothing in a video is kept as "sentence 12": pictures have lengths, and
 direction is tied to words of the narration. So both recordings are laid side
 by side. Each sentence of the script has a start and an end in the original
-recording (from its subtitle timing) and in the new one (the speech model
-listens to it and the translated script is laid against what it hears, as for
-any uploaded narration). That gives a map from a moment of the original to
-the moment the same thing is being said in the translation, and everything
-timed is carried through it: where each picture changes, where the title
-appears, where the music drops out.
+recording (from its subtitle timing). The speech model listens to the new
+one and writes down what it says, cut into pieces where the speaker stops;
+the language model then says in which piece each original sentence begins -
+a recording made elsewhere says the same things in the same order, but not
+in the words of any translation made here, so the words cannot be matched
+one by one. That gives a map from a moment of the original to the moment the
+same thing is being said in the translation, and everything timed is carried
+through it: where each picture changes, where the title appears, where the
+music drops out.
 
 Where it is kept
 ----------------
@@ -120,6 +124,37 @@ def languages() -> List[dict]:
         ({"code": code, "name": name}
          for code, name in voice_service.LANGUAGE_NAMES.items()),
         key=lambda row: row["name"])
+
+
+#: How a language is written in a video's ``video_language``, which the
+#: new-video form fills with a region (``en-US``). The others go as they are.
+_LOCALES = {
+    "pt": "pt-BR", "en": "en-US", "es": "es-ES", "fr": "fr-FR", "de": "de-DE",
+    "it": "it-IT", "ru": "ru-RU", "tr": "tr-TR", "vi": "vi-VN", "id": "id-ID",
+    "zh": "zh-CN", "ca": "ca-ES", "th": "th-TH",
+}
+
+
+def _locale(code: str) -> str:
+    return _LOCALES.get(code, code)
+
+
+def source_language(task_id: str) -> str:
+    """The language the video is in, as a code of :func:`languages`; ``""``
+    when it was left to be detected (``video_language`` empty)."""
+    params = scene_manifest.load_raw(task_id).get("params")
+    written = str((params or {}).get("video_language") or "").strip().lower()
+    code = written.split("-")[0].split("_")[0]
+    return code if language_name(code) else ""
+
+
+def set_source_language(task_id: str, code: Any) -> dict:
+    """Say which language the video is in: kept in its ``video_language``,
+    which a video made before the language was asked for does not have."""
+    code = _language(code)
+    with scene_editor._editing(task_id):
+        scene_editor._patch_params(task_id, video_language=_locale(code))
+    return describe(task_id)
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +330,10 @@ def _draft(task_id: str, language: str) -> dict:
         "texts": dict(saved.get("texts") or {}),
         "audio": saved.get("audio") if isinstance(saved.get("audio"), dict) else None,
         "version": str(saved.get("version") or ""),
+        # Subtitles are off unless asked for; their text is what the user
+        # wrote or pasted, or else the translation of the script.
+        "subtitles": bool(saved.get("subtitles")),
+        "subtitle_text": str(saved.get("subtitle_text") or "").strip(),
     }
 
 
@@ -330,10 +369,19 @@ def translated_script(task_id: str, language: str, draft: Optional[dict] = None)
     return "\n".join(lines)
 
 
+def _subtitle_text(task_id: str, language: str, kept: dict) -> str:
+    """The text the subtitles show: the user's, or the translated script."""
+    return kept["subtitle_text"] or translated_script(task_id, language, kept)
+
+
 def draft(task_id: str, language: Any) -> dict:
     """The translation into ``language`` as the editor shows it: every
-    sentence and every wording of the video as it is now, each with what it
-    is translated to (``""`` when it is not yet)."""
+    wording of the video as it is now, each with what it is translated to
+    (``""`` when it is not yet), and the sentences of the script likewise.
+
+    ``missing`` counts only the wordings: they are what the new video needs.
+    The script is needed only for subtitles, and only when no text for them
+    is given (``lines_missing``)."""
     language = _language(language)
     kept = _draft(task_id, language)
     lines = [
@@ -349,10 +397,14 @@ def draft(task_id: str, language: Any) -> dict:
     return {
         "language": language,
         "name": language_name(language),
+        "source": source_language(task_id),
         "lines": lines,
         "texts": texts,
-        "missing": sum(1 for row in lines + texts if not row["to"]),
+        "missing": sum(1 for row in texts if not row["to"]),
+        "lines_missing": sum(1 for row in lines if not row["to"]),
         "script": translated_script(task_id, language, kept),
+        "subtitles": kept["subtitles"],
+        "subtitle_text": kept["subtitle_text"],
         "audio": audio and {"name": audio.get("name") or "", "seconds": audio.get("seconds") or 0},
         "version": kept["version"] if _exists(kept["version"]) else "",
     }
@@ -386,21 +438,29 @@ def describe(task_id: str) -> dict:
             "language": str(made_from.get("language") or ""),
             "name": language_name(made_from.get("language")),
         }
+    source = source_language(task_id)
     return {
         "task_id": task_id,
         "languages": languages(),
+        "source": {"code": source, "name": language_name(source)},
         "versions": versions,
         "of": origin,
         "job": job(task_id),
     }
 
 
-def save(task_id: str, language: Any, lines: Any = None, texts: Any = None) -> dict:
+def save(task_id: str, language: Any, lines: Any = None, texts: Any = None,
+         *, subtitles: Optional[bool] = None, subtitle_text: Optional[str] = None) -> dict:
     """Keep translations corrected by hand: ``[{"from", "to"}]`` for the
-    sentences and for the wordings. Only the ones given are changed."""
+    sentences and for the wordings. Only the ones given are changed. Also
+    whether the new video has subtitles, and their text."""
     language = _language(language)
     with scene_editor._editing(task_id):
         kept = _draft(task_id, language)
+        if subtitles is not None:
+            kept["subtitles"] = bool(subtitles)
+        if subtitle_text is not None:
+            kept["subtitle_text"] = str(subtitle_text).strip()
         for kind, rows in (("lines", lines), ("texts", texts)):
             for row in rows or []:
                 if not isinstance(row, dict) or not str(row.get("from") or "").strip():
@@ -493,24 +553,28 @@ def _translate_blocks(texts: List[str], limits: List[int], language: str,
 
 
 def translate(task_id: str, language: Any, report: Optional[Report] = None,
-              *, again: bool = False) -> dict:
-    """Have the model translate what is not translated yet: the sentences of
-    the script, then everything written on the video. With ``again``,
-    everything, over what is there. Kept as it goes."""
+              *, again: bool = False, script: bool = False) -> dict:
+    """Have the model translate what is not translated yet: everything
+    written on the video and for YouTube, and with ``script`` the sentences
+    of the script before it (wanted only for subtitles or for a narration
+    recorded here). With ``again``, all of it, over what is there. Kept as
+    it goes."""
     language = _language(language)
     report = report or (lambda step, share: None)
     kept = _draft(task_id, language)
     if again:
-        kept["lines"], kept["texts"] = {}, {}
+        kept["texts"] = {}
+        if script:
+            kept["lines"] = {}
     payload = scene_manifest.load_raw(task_id)
     subject = str((payload.get("params") or {}).get("video_subject") or "")
     sentences = [
         sentence for group in sentences_of(_script(task_id)) for sentence in group
         if _has_words(sentence)]
-    if not sentences:
+    if script and not sentences:
         raise LanguageError("this video has no script to translate")
     wanted = [at for at, sentence in enumerate(sentences)
-              if not _translated(kept, "lines", sentence)]
+              if script and not _translated(kept, "lines", sentence)]
     name = language_name(language)
     try:
         if wanted:
@@ -532,12 +596,14 @@ def translate(task_id: str, language: Any, report: Optional[Report] = None,
         written = [(what, text, most) for what, text, most in _written(task_id)
                    if not _translated(kept, "texts", text)]
         if written:
-            report("Translating the titles and the text for YouTube", 0.8)
+            begin = 0.8 if wanted else 0.0
+            report("Translating the titles and the text for YouTube", begin)
             answers = _translate_blocks(
                 [text for _, text, _ in written], [most for _, _, most in written],
                 language, subject,
                 lambda share: report(
-                    "Translating the titles and the text for YouTube", 0.8 + 0.2 * share))
+                    "Translating the titles and the text for YouTube",
+                    begin + (1 - begin) * share))
             for (_, text, _), answer in zip(written, answers):
                 if answer:
                     kept["texts"][text] = answer
@@ -590,6 +656,59 @@ def timed_sentences(
         grouped.append(list(timed[at: at + len(group)]))
         at += len(group)
     return grouped, share
+
+
+_ENDS_SENTENCE = re.compile(r"[.!?…。！？][\"'”’»)]*$")
+_ENDS_PHRASE = re.compile(r"[,;:.!?…。！？，；：][\"'”’»)]*$")
+#: A stop at least this long between two words ends a piece of a recording.
+PAUSE = 0.4
+
+
+def pieces_of(heard: Sequence[Timed], *, most_words: int = 40,
+              at_commas: bool = False) -> List[Timed]:
+    """What was heard in a recording as ``(start, end, text)`` pieces, each
+    ended where a sentence ends (with ``at_commas``, where a phrase ends),
+    where the speaker stops, or after ``most_words``."""
+    ends = _ENDS_PHRASE if at_commas else _ENDS_SENTENCE
+    pieces: List[Timed] = []
+    words: List[Timed] = []
+
+    def close() -> None:
+        if words:
+            pieces.append((words[0][0], words[-1][1], " ".join(w for _, _, w in words)))
+            words.clear()
+
+    for start, end, text in heard:
+        text = " ".join(str(text or "").split())
+        if not text:
+            continue
+        if words and float(start) - words[-1][1] >= PAUSE:
+            close()
+        words.append((float(start), float(end), text))
+        if ends.search(text) or len(words) >= most_words:
+            close()
+    close()
+    return pieces
+
+
+def heard_sentences(places: Sequence[Optional[int]],
+                    pieces: Sequence[Timed]) -> List[List[Timed]]:
+    """Each sentence of the script as the pieces of the new recording it is
+    said in: from the piece it begins in (``places``) to the one the next
+    sentence begins in. A sentence that begins in the same piece as the one
+    before it (the translation joined them) or was not placed has none."""
+    timed: List[List[Timed]] = []
+    last: Optional[int] = None
+    for at, piece in enumerate(places):
+        if piece is None or piece == last:
+            timed.append([])
+            continue
+        following = next(
+            (later for later in places[at + 1:] if later is not None and later > piece),
+            len(pieces))
+        timed.append(list(pieces[piece:following]))
+        last = piece
+    return timed
 
 
 def _same_moments(old: Sequence[Sequence[Timed]],
@@ -784,17 +903,22 @@ def make(task_id: str, language: Any, report: Optional[Report] = None) -> dict:
         raise LanguageError(
             "this video's narration no longer matches its script; re-record it "
             "first, so that there is a timing to carry over")
-    lines = sentences_of(_script(task_id))
-    sentences = [sentence for group in lines for sentence in group]
-    untranslated = sum(1 for sentence in sentences if not _translated(kept, "lines", sentence))
-    untranslated += sum(
-        1 for _, text, _ in _written(task_id) if not _translated(kept, "texts", text))
+    sentences = [sentence for group in sentences_of(_script(task_id)) for sentence in group
+                 if _has_words(sentence)]
     if not sentences:
-        raise LanguageError("this video has no script to translate")
+        raise LanguageError("this video has no script, so its pictures cannot be "
+                            "matched to the new narration")
+    untranslated = sum(
+        1 for _, text, _ in _written(task_id) if not _translated(kept, "texts", text))
     if untranslated:
         raise LanguageError(
-            f"{untranslated} sentence(s) or title(s) are not translated into {name} "
-            "yet; translate them first")
+            f"{untranslated} title(s) or text(s) for YouTube are not translated into "
+            f"{name} yet; translate them first")
+    shown = _subtitle_text(task_id, language, kept) if kept["subtitles"] else ""
+    if kept["subtitles"] and not shown:
+        raise LanguageError(
+            "subtitles are asked for but there is no text for them: paste the text "
+            "the recording says, or translate the script")
     new_audio = _audio_of(task_id, kept)
     if not new_audio:
         raise LanguageError(f"upload the narration recorded in {name} first")
@@ -840,35 +964,71 @@ def make(task_id: str, language: Any, report: Optional[Report] = None) -> dict:
         if not heard:
             raise LanguageError("no speech was heard in the uploaded narration")
 
-        report("Finding each sentence in it", 0.8)
-        said = [_translated(kept, "lines", sentence) for sentence in sentences]
+        report("Finding each sentence in it", 0.75)
         old_timed, _ = timed_sentences(
             sentences, [(word.start, word.end, word.text) for word in old_words], seconds)
-        new_timed, share = timed_sentences(said, heard, new_seconds)
-        if share < HEARD_TOO_LITTLE:
-            raise LanguageError(
-                f"only {share:.0%} of the translated script's words were heard in "
-                "the uploaded narration: it is a recording of another text. Record "
-                "the translated script as it is shown here, or correct the "
-                "translation to what the recording says")
-        if share < recording.HEARD_ENOUGH:
+        pieces = pieces_of(heard)
+        try:
+            places = llm.align_sentences(
+                sentences, [text for _, _, text in pieces], name,
+                progress=lambda share: report(
+                    "Finding each sentence in it", 0.75 + 0.1 * share))
+        except llm.TermGenerationError as exc:
+            logger.warning(f"the sentences were not matched to the recording: {exc}")
+            places = [None] * len(sentences)
+        placed = sum(1 for place in places if place is not None)
+        if not placed:
             notes.append(
-                f"Only {share:.0%} of the translated script's words were heard in the "
-                "recording, so some pictures may not be on their words.")
-        cues = [cue for group in new_timed for cue in group]
+                "The sentences could not be matched to the new narration, so the "
+                "pictures are spread evenly over it; check them in the editor.")
+        elif placed < len(sentences) * 0.8:
+            notes.append(
+                f"Only {placed} of the {len(sentences)} sentences were found in the new "
+                "narration; the pictures between them are spread evenly.")
+        new_timed = heard_sentences(places, pieces)
+        # Two maps, one for each clock of the original. The direction is
+        # placed by the words as the speech model timed them; the pictures
+        # are cut on the timeline, which keeps the subtitle file's times.
+        # The two drift apart by a sentence in places (seen: 4.5 seconds in
+        # a 13-minute video), and a cut moved on the words' clock lands a
+        # sentence early or late.
+        mapped = time_map(_same_moments(old_timed, new_timed), seconds, new_seconds)
+        on_timeline, _ = timed_sentences(
+            sentences,
+            [(word.start, word.end, word.text) for word in
+             ass_subtitles.words_from_cues(moviepy_subtitles(subtitle))],
+            seconds)
+        cut_at = time_map(_same_moments(on_timeline, new_timed), seconds, new_seconds)
+
+        if shown:
+            # The subtitles show the text given, timed by its words in the
+            # recording: it has to be what the recording says.
+            cues, share = recording.timed_lines(
+                recording.lines_of(shown), heard, new_seconds)
+            if share < HEARD_TOO_LITTLE:
+                raise LanguageError(
+                    f"only {share:.0%} of the subtitle text's words were heard in the "
+                    "uploaded narration: it is not what the recording says. Paste the "
+                    "text it was recorded from, or turn the subtitles off")
+            if share < recording.HEARD_ENOUGH:
+                notes.append(
+                    f"Only {share:.0%} of the subtitle text's words were heard in the "
+                    "recording, so some subtitles may be early or late.")
+            script = shown
+        else:
+            # No subtitles are shown, but the words are still kept, timed:
+            # the titles, the cards and the sounds are tied to them.
+            cues = pieces_of(heard, most_words=10, at_commas=True)
+            script = " ".join(text for _, _, text in pieces)
         new_subtitle = os.path.join(staging, "subtitle.srt")
         write_subtitle_file(new_subtitle, "\n".join(
             utils.text_to_srt(number, text, start, end)
             for number, (start, end, text) in enumerate(cues, start=1)) + "\n")
-        mapped = time_map(_same_moments(old_timed, new_timed), seconds, new_seconds)
 
         report("Putting the pictures on their words", 0.86)
         new_payload = json.loads(json.dumps(payload).replace(task_id, new_id))
         new_params = dict(new_payload.get("params") or {})
-        script = "\n".join(
-            " ".join(_translated(kept, "lines", sentence) for sentence in group)
-            for group in lines)
-        edges = [0.0] + [mapped(window["end"]) for window in windows]
+        edges = [0.0] + [cut_at(window["end"]) for window in windows]
         new_windows = []
         scenes = new_payload.get("scenes") or []
         for scene, start, end in zip(scenes, edges, edges[1:]):
@@ -920,7 +1080,8 @@ def make(task_id: str, language: Any, report: Optional[Report] = None) -> dict:
         final_audio = os.path.join(target_dir, os.path.basename(placed_audio))
         new_params.update(
             video_subject=say(str(new_params.get("video_subject") or "")),
-            video_script=script, video_language=language,
+            video_script=script, video_language=_locale(language),
+            subtitle_enabled=bool(shown),
             custom_audio_file=final_audio)
         publish = new_payload.get("publish")
         if isinstance(publish, dict):
@@ -1029,13 +1190,19 @@ def _start(task_id: str, kind: str, language: str, work: Callable[[Report], Any]
     return job(task_id)
 
 
-def start_translating(task_id: str, language: Any, *, again: bool = False) -> dict:
+def start_translating(task_id: str, language: Any, *, again: bool = False,
+                      script: bool = False) -> dict:
     """Translate behind the editor; :func:`job` says how far it is."""
     language = _language(language)
-    if not _script(task_id).strip():
+    if script and not _script(task_id).strip():
         raise LanguageError("this video has no script to translate")
-    return _start(task_id, "translate", language, lambda report: {
-        "missing": translate(task_id, language, report, again=again)["missing"]})
+
+    def work(report: Report) -> dict:
+        found = translate(task_id, language, report, again=again, script=script)
+        return {"missing": found["missing"], "lines_missing": found["lines_missing"],
+                "script": script}
+
+    return _start(task_id, "translate", language, work)
 
 
 def start_making(task_id: str, language: Any) -> dict:
