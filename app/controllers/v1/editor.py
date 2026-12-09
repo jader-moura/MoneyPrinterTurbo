@@ -19,6 +19,7 @@ what failed, with no silent provider substitution and no silently skipped
 scene, since seeing the real result is the entire point of a review.
 """
 
+import contextlib
 import os
 from typing import Optional
 
@@ -58,6 +59,7 @@ from app.models.schema import (
     DirectionItemRequest,
     LanguageDraftRequest,
     LanguageSourceRequest,
+    LanguageNarrateRequest,
     LanguageTranslateRequest,
     LinePauseRequest,
     SceneMapRequest,
@@ -108,6 +110,7 @@ from app.services import narration_retake
 from app.services import title_cards
 from app.services import waveform
 from app.services import new_video
+from app.services import qwen3_tts
 from app.services import picture_shelf
 from app.services import reference_image
 from app.services import publish_metadata
@@ -257,6 +260,113 @@ def new_video_voice_preview(request: Request, body: VoicePreviewRequest):
         path, media_type="audio/mpeg", filename="voice-preview.mp3",
         background=BackgroundTask(_remove_quietly, path),
     )
+
+
+# ---------------------------------------------------------------------------
+# Qwen3-TTS voices: made here, from a recording or from a description, and
+# then chosen like any other voice. Testing one is /new-video/voice-preview.
+# ---------------------------------------------------------------------------
+
+def _qwen3_refused(request_id: str, exc: Exception, status: int = 400):
+    return HttpException(task_id=request_id, status_code=status,
+                         message=f"{request_id}: {exc}")
+
+
+@contextlib.contextmanager
+def _qwen3_gpu(request_id: str):
+    """Making a voice uses the graphics card: not while a video is made."""
+    with config.try_runtime_config_lock() as free:
+        if not free:
+            raise _qwen3_refused(request_id, "a video is being made right now; make "
+                                             "the voice when it has finished", 409)
+        yield
+
+
+@router.get("/voices/qwen3", summary="The Qwen3-TTS voices made on this computer")
+def qwen3_voices(request: Request):
+    base.get_task_id(request)
+    return utils.get_response(200, {
+        "voices": qwen3_tts.list_voices(),
+        "languages": [{"id": v, "label": label} for v, label in qwen3_tts.LANGUAGES],
+    })
+
+
+@router.post("/voices/qwen3/recording", summary="Make a voice from a recording")
+def qwen3_voice_from_recording(
+    request: Request,
+    file: UploadFile = File(...),
+    name: str = Form(..., max_length=40),
+    gender: str = Form("", max_length=10),
+    transcript: str = Form("", max_length=2000),
+):
+    request_id = base.get_task_id(request)
+    with _qwen3_gpu(request_id):
+        try:
+            meta = qwen3_tts.voice_from_recording(
+                name, gender, file.filename or "", file.file, transcript)
+        except qwen3_tts.Qwen3Error as exc:
+            raise _qwen3_refused(request_id, exc) from exc
+    return utils.get_response(200, meta)
+
+
+@router.post("/voices/qwen3/design", summary="Hear a voice made from a description")
+def qwen3_design_voice(
+    request: Request,
+    description: str = Body(..., embed=True, min_length=3, max_length=500),
+    text: str = Body(..., embed=True, min_length=3, max_length=400),
+    language: str = Body("english", embed=True, max_length=20),
+):
+    request_id = base.get_task_id(request)
+    with _qwen3_gpu(request_id):
+        try:
+            draft = qwen3_tts.design_voice(description, text, language)
+        except qwen3_tts.Qwen3Error as exc:
+            raise _qwen3_refused(request_id, exc) from exc
+    return utils.get_response(200, draft)
+
+
+@router.get("/voices/qwen3/design/{draft}", summary="The sound of one try")
+def qwen3_draft_audio(request: Request, draft: str = Path(..., max_length=20)):
+    request_id = base.get_task_id(request)
+    try:
+        return Response(qwen3_tts.draft_audio(draft), media_type="audio/wav")
+    except qwen3_tts.Qwen3Error as exc:
+        raise _qwen3_refused(request_id, exc, 404) from exc
+
+
+@router.post("/voices/qwen3/design/{draft}/keep", summary="Keep a try as a voice")
+def qwen3_keep_draft(
+    request: Request,
+    draft: str = Path(..., max_length=20),
+    name: str = Body(..., embed=True, max_length=40),
+    gender: str = Body("", embed=True, max_length=10),
+):
+    request_id = base.get_task_id(request)
+    try:
+        meta = qwen3_tts.keep_draft(draft, name, gender)
+    except qwen3_tts.Qwen3Error as exc:
+        raise _qwen3_refused(request_id, exc) from exc
+    return utils.get_response(200, meta)
+
+
+@router.get("/voices/qwen3/{name}/reference", summary="The recording a voice copies")
+def qwen3_reference(request: Request, name: str = Path(..., max_length=60)):
+    request_id = base.get_task_id(request)
+    try:
+        path = qwen3_tts.reference_file(name)
+    except qwen3_tts.Qwen3Error as exc:
+        raise _qwen3_refused(request_id, exc, 404) from exc
+    return FileResponse(str(path), media_type="audio/wav")
+
+
+@router.delete("/voices/qwen3/{name}", summary="Delete a Qwen3-TTS voice")
+def qwen3_delete_voice(request: Request, name: str = Path(..., max_length=60)):
+    request_id = base.get_task_id(request)
+    try:
+        deleted = qwen3_tts.delete_voice(name)
+    except qwen3_tts.Qwen3Error as exc:
+        raise _qwen3_refused(request_id, exc, 404) from exc
+    return utils.get_response(200, {"deleted": deleted})
 
 
 @router.post(
@@ -3106,6 +3216,26 @@ def upload_language_audio(
         return language_version.keep_audio(task_id, language, token, file.filename or "")
 
     return utils.get_response(200, _handle(task_id, request_id, keep))
+
+
+@router.post(
+    "/tasks/{task_id}/languages/{language}/narrate",
+    summary="Record the translated script with a Qwen3-TTS voice",
+)
+def narrate_language(
+    request: Request,
+    body: LanguageNarrateRequest,
+    task_id: str = Path(..., description="Task ID"),
+    language: str = Path(..., max_length=12, description="Language code, like en"),
+):
+    """The script is translated where it is not yet, read by the voice and
+    kept as this language's narration, as an upload would be. Runs behind
+    the editor; ``GET .../languages`` says how far it is."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: language_version.start_narrating(task_id, language, body.voice_name)))
 
 
 @router.post(

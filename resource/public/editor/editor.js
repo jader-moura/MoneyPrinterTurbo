@@ -2105,6 +2105,16 @@ function voiceControl(value, changed) {
   listen.textContent = "Listen";
   listen.addEventListener("click", () => playVoiceSample(listen));
   row.append(input, listen);
+  if (fresh.values.tts_server === "qwen3") {
+    // Qwen3-TTS voices are made here, not found on a server's list.
+    const manage = document.createElement("button");
+    manage.type = "button";
+    manage.className = "btn small";
+    manage.textContent = "Voices…";
+    manage.title = "Make, try and delete Qwen3-TTS voices.";
+    manage.addEventListener("click", openVoicesWindow);
+    row.appendChild(manage);
+  }
   wrap.appendChild(row);
   for (const note of data.notes || []) {
     const line = document.createElement("p");
@@ -3138,6 +3148,7 @@ ui.newSettings.addEventListener("click", () => {
   openSettings();
 });
 ui.settingsClose.addEventListener("click", closeSettings);
+setupVoicesWindow();
 ui.settingsSave.addEventListener("click", saveSettings);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;

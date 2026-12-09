@@ -107,6 +107,7 @@ ASPECTS = (
 VOICE_TTS, VOICE_UPLOAD, VOICE_NONE = "tts", "upload", "none"
 TTS_SERVERS = (
     ("chatterbox", "Chatterbox (local)"),
+    ("qwen3", "Qwen3-TTS (local)"),
     ("azure-tts-v1", "Edge TTS (free)"),
     ("azure-tts-v2", "Azure TTS V2"),
     ("siliconflow", "SiliconFlow"),
@@ -339,7 +340,7 @@ def server_of(voice_name: str, ui: Optional[Mapping] = None) -> str:
         ("gemini-tts", voice.is_gemini_voice), ("mimo-tts", voice.is_mimo_voice),
         ("minimax-tts", voice.is_minimax_voice),
         ("elevenlabs", voice.is_elevenlabs_voice),
-        ("chatterbox", voice.is_chatterbox_voice),
+        ("chatterbox", voice.is_chatterbox_voice), ("qwen3", voice.is_qwen3_voice),
         ("fish_audio", voice.is_fish_audio_voice), ("voxcpm", voice.is_voxcpm_voice),
     )
     for server, matches in checks:
@@ -390,6 +391,8 @@ def _list_voices(server: str) -> list:
         return voice.get_elevenlabs_voices(voice.get_elevenlabs_api_key())
     if server == "chatterbox":
         return voice.get_chatterbox_voices()
+    if server == "qwen3":
+        return voice.get_qwen3_voices()
     if server == "fish_audio":
         return voice.get_fish_audio_voices()
     if server == "voxcpm":
@@ -416,7 +419,10 @@ def voices(server: str, prefer: str = "", keep: str = "") -> dict:
     except Exception as exc:
         logger.warning(f"{server} voice list unavailable ({type(exc).__name__})")
         names = []
-    if not names:
+    if not names and server == "qwen3":
+        notes.append("There are no Qwen3-TTS voices yet: make one with "
+                     "Voices… (from a recording, or from a description).")
+    elif not names:
         notes.append(
             f"{label} did not return any voices — check that it is running "
             f"and set up under Settings."
@@ -1184,8 +1190,11 @@ def preview_voice(voice_name: str, rate: float = 1.0, volume: float = 1.0,
                 "it has finished"
             )
         try:
+            # Kept warm: a voice is usually tried a few times in a row, and a
+            # local server would otherwise load its model for each.
+            warm = {"keep_warm": True} if voice.is_qwen3_voice(name) else {}
             made = voice.tts(text=sample, voice_name=name, voice_rate=float(rate),
-                             voice_file=path, voice_volume=float(volume))
+                             voice_file=path, voice_volume=float(volume), **warm)
         except Exception as exc:
             raise NewVideoError(f"{service} could not read the sample: {exc}") from exc
     if not made or not os.path.isfile(path) or not os.path.getsize(path):

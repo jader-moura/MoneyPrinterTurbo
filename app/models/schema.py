@@ -1422,6 +1422,12 @@ class LanguageDraftRequest(BaseModel):
     subtitle_text: Optional[str] = Field(default=None, max_length=200000)
 
 
+class LanguageNarrateRequest(BaseModel):
+    """The voice to record the translated script with (``qwen3:<name>``)."""
+
+    voice_name: str = Field(..., min_length=1, max_length=120)
+
+
 class LanguageTranslateRequest(BaseModel):
     """``again`` translates everything over, not only what is missing;
     ``script`` translates the script too, not only what is written."""

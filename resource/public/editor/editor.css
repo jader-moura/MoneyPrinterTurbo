@@ -2896,3 +2896,50 @@ canvas.wave {
   font: inherit;
   font-size: 12px;
 }
+
+/* ---------- Voices (Qwen3-TTS) ----------
+   Two columns: the voices there are, and a new one being made. */
+.voices-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.voices-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.voices-col .new-step { margin: 0; }
+.voices-list {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 46vh; overflow-y: auto;
+}
+.voices-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel);
+}
+.voices-item .voices-text { flex: 1; min-width: 0; }
+.voices-item .voices-name { font-weight: 600; font-size: 13px; }
+.voices-item .voices-about {
+  font-size: 12px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.voices-empty { font-size: 12px; color: var(--muted); padding: 8px 0; }
+.voices-pane { display: flex; flex-direction: column; gap: 10px; }
+.voices-pane .hint { margin: 0; }
+.voices-row { display: flex; align-items: flex-end; gap: 10px; }
+.voices-row .field.grow { flex: 1; }
+.voices-row .mini { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+#voices-draft { width: 100%; }
+.voices-mic { display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  border: 1px dashed var(--line); border-radius: 8px; }
+.voices-mic .voices-row { align-items: center; }
+.voices-mic .grow { flex: 1; }
+#voices-mic-device { max-width: 220px; }
+#voices-record.recording { color: #fff; background: var(--danger); border-color: var(--danger); }
+#voices-read-aloud { margin: 0; padding: 6px 10px; border-left: 3px solid var(--line);
+  font-size: 13px; line-height: 1.45; }
+#voices-take { width: 100%; }
+.voices-meter { width: 90px; height: 6px; border-radius: 3px; background: var(--line);
+  overflow: hidden; }
+#voices-level { display: block; height: 100%; width: 0; background: var(--accent);
+  transition: width 60ms linear; }
+@media (max-width: 760px) { .voices-grid { grid-template-columns: 1fr; } }
+.lang-voice { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+.lang-voice .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lang-voice .mini { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.lang-voice select { max-width: 200px; }
+.lang-voice .hint { margin: 0; }

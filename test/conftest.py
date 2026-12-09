@@ -45,6 +45,20 @@ def leave_the_chatterbox_container_alone(monkeypatch):
     monkeypatch.setattr(chatterbox_server, "_container", lambda: "")
 
 
+@pytest.fixture(autouse=True)
+def leave_the_qwen3_server_alone(monkeypatch, tmp_path):
+    """No test starts, stops or talks to the Qwen3-TTS server on this
+    machine, nor sees the voices made on it: the server counts as remote
+    (never spawned, never told to stop) and the voices folder is empty."""
+    try:
+        from app.services import qwen3_tts
+    except Exception:  # pragma: no cover - 模块本身坏了时不挡着测试
+        return
+    monkeypatch.setattr(qwen3_tts, "_is_local", lambda: False)
+    monkeypatch.setattr(qwen3_tts, "is_ready", lambda: False)
+    monkeypatch.setattr(qwen3_tts, "voices_dir", lambda: tmp_path / "qwen3-voices")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def keep_the_real_config_intact(tmp_path_factory):
     """整轮测试期间，保存配置写的是一份临时副本，不是仓库里的 config.toml。

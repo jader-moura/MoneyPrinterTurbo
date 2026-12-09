@@ -66,7 +66,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from loguru import logger
 
-from app.services import direction_preview, finishing, llm, new_video, recording
+from app.config import config
+from app.services import direction_preview, finishing, llm, new_video, qwen3_tts, recording
 from app.services import scene_editor, scene_manifest, scene_plan, timeline
 from app.services import voice as voice_service
 from app.services.utils import ass_subtitles
@@ -405,7 +406,8 @@ def draft(task_id: str, language: Any) -> dict:
         "script": translated_script(task_id, language, kept),
         "subtitles": kept["subtitles"],
         "subtitle_text": kept["subtitle_text"],
-        "audio": audio and {"name": audio.get("name") or "", "seconds": audio.get("seconds") or 0},
+        "audio": audio and {"name": audio.get("name") or "", "seconds": audio.get("seconds") or 0,
+                            "voice": audio.get("voice") or ""},
         "version": kept["version"] if _exists(kept["version"]) else "",
     }
 
@@ -491,25 +493,127 @@ def keep_audio(task_id: str, language: Any, token: Any, name: Any = "") -> dict:
         seconds = 0.0
     if seconds <= 0:
         raise LanguageError("that file has no sound in it that can be read")
-    with scene_editor._editing(task_id):
-        kept = _draft(task_id, language)
-        old = _audio_of(task_id, kept)
-        target = os.path.join(
-            _folder(task_id), f"{language}{os.path.splitext(staged)[1].lower()}")
-        os.makedirs(_folder(task_id), exist_ok=True)
-        if old and old != target:
-            os.remove(old)
-        shutil.copyfile(staged, target)
-        kept["audio"] = {
-            "file": os.path.basename(target),
-            "name": os.path.basename(str(name or "")) or os.path.basename(target),
-            "seconds": round(seconds, 3),
-        }
-        _write_json(_draft_file(task_id, language), kept)
+    _keep_recording(task_id, language, staged, os.path.basename(str(name or "")), seconds)
     try:
         os.remove(staged)
     except OSError:
         pass
+    return draft(task_id, language)
+
+
+def _keep_recording(task_id: str, language: str, path: str, name: str,
+                    seconds: float, voice: str = "") -> None:
+    """``path`` copied in as this language's narration, over the one before."""
+    with scene_editor._editing(task_id):
+        kept = _draft(task_id, language)
+        old = _audio_of(task_id, kept)
+        target = os.path.join(
+            _folder(task_id), f"{language}{os.path.splitext(path)[1].lower()}")
+        os.makedirs(_folder(task_id), exist_ok=True)
+        if old and old != target:
+            os.remove(old)
+        shutil.copyfile(path, target)
+        kept["audio"] = {
+            "file": os.path.basename(target),
+            "name": name or os.path.basename(target),
+            "seconds": round(seconds, 3),
+        }
+        if voice:
+            kept["audio"]["voice"] = voice
+        _write_json(_draft_file(task_id, language), kept)
+
+
+#: Roughly how long the narrators take, per second of speech said: Qwen3-TTS
+#: on this computer's card is about three times slower than the speech.
+_NARRATION_PACE = 3.5
+#: Characters of a script said in a second, to guess the narration's length.
+_CHARACTERS_A_SECOND = 15.0
+
+
+def _voice_label(voice_name: str) -> str:
+    return qwen3_tts.server_voice(voice_name) or voice_name
+
+
+def _can_narrate(task_id: str, language: str, voice_name: str) -> None:
+    if not qwen3_tts.is_voice(voice_name):
+        raise LanguageError("choose one of the Qwen3-TTS voices to record it with")
+    if not qwen3_tts.speaks(language):
+        raise LanguageError(
+            f"Qwen3-TTS does not speak {language_name(language)}; upload a "
+            "recording instead")
+    if not _script(task_id).strip():
+        raise LanguageError("this video has no script to record")
+
+
+def narrate(task_id: str, language: Any, voice_name: Any, *,
+            report: Optional[Report] = None, rate: Optional[float] = None) -> dict:
+    """Record the translated script in ``voice_name`` and keep it as this
+    language's narration, as if it had been uploaded. The script is
+    translated first where it is not yet; the subtitles, if wanted, are then
+    exactly what is said."""
+    language = _language(language)
+    voice_name = str(voice_name or "").strip()
+    report = report or (lambda step, share: None)
+    _can_narrate(task_id, language, voice_name)
+    name = language_name(language)
+    if not translated_script(task_id, language):
+        translate(task_id, language,
+                  lambda step, share: report(step, 0.15 * share), script=True)
+    text = translated_script(task_id, language)
+    if not text:
+        raise LanguageError(
+            f"some sentences of the script could not be translated into {name}; "
+            "translate the script and fill them in, then record it")
+    if rate is None:
+        params = scene_manifest.load_raw(task_id).get("params") or {}
+        try:
+            rate = float(params.get("voice_rate") or 1.0)
+        except (TypeError, ValueError):
+            rate = 1.0
+    label = _voice_label(voice_name)
+
+    # The narrator says nothing about how far it is: the bar moves on a
+    # guess from the script's length, and stops short of the end.
+    expected = max(30.0, len(text) / _CHARACTERS_A_SECOND * _NARRATION_PACE)
+    step = (f"Recording the {name} narration with {label} "
+            f"(about {max(1, round(expected / 60))} min)")
+    started = time.monotonic()
+    done = threading.Event()
+
+    def guess() -> None:
+        while not done.wait(2.0):
+            report(step, 0.15 + 0.8 * min(0.98, (time.monotonic() - started) / expected))
+
+    report(step, 0.15)
+    os.makedirs(_folder(task_id), exist_ok=True)
+    path = os.path.join(_folder(task_id), f".recording-{language}-{uuid.uuid4().hex[:8]}.mp3")
+    ticker = threading.Thread(target=guess, daemon=True)
+    try:
+        # The narrator needs the graphics card: not while a video is made.
+        with config.try_runtime_config_lock() as free:
+            if not free:
+                raise LanguageError("a video is being made right now; record the "
+                                    "narration when it has finished")
+            ticker.start()
+            try:
+                made = voice_service.tts(text=text, voice_name=voice_name,
+                                         voice_rate=float(rate), voice_file=path)
+            except Exception as exc:
+                raise LanguageError(f"{label} could not record it: {exc}") from exc
+        if not made or not os.path.isfile(path):
+            raise LanguageError(f"{label} did not return any sound")
+        seconds = float(voice_service.get_audio_duration(path) or 0.0)
+        if seconds <= 0:
+            raise LanguageError(f"{label} did not return any sound")
+        report("Keeping the recording", 0.98)
+        _keep_recording(task_id, language, path, f"Recorded with {label}", seconds,
+                        voice=voice_name)
+    finally:
+        done.set()
+        try:
+            os.remove(path)
+        except OSError:
+            pass
     return draft(task_id, language)
 
 
@@ -1171,6 +1275,7 @@ def _recompose_thumbnail(task_id: str, notes: List[str]) -> None:
 # ---------------------------------------------------------------------------
 
 _JOBS: Dict[str, dict] = {}
+_DOING = {"translate": "translated", "narrate": "recorded", "make": "made"}
 _JOBS_LOCK = threading.Lock()
 
 
@@ -1187,7 +1292,7 @@ def _start(task_id: str, kind: str, language: str, work: Callable[[Report], Any]
         if running and running["state"] == "running":
             raise LanguageError(
                 "a language version of this video is already being "
-                f"{'translated' if running['kind'] == 'translate' else 'made'}; "
+                f"{_DOING.get(running['kind'], 'made')}; "
                 "wait for it to finish")
         state = _JOBS[task_id] = {
             "kind": kind, "language": language, "name": language_name(language),
@@ -1238,3 +1343,17 @@ def start_making(task_id: str, language: Any) -> dict:
     scene_editor._require_idle(task_id)
     return _start(task_id, "make", language,
                   lambda report: make(task_id, language, report))
+
+
+def start_narrating(task_id: str, language: Any, voice_name: Any) -> dict:
+    """Record the narration behind the editor; :func:`job` says how far it is."""
+    language = _language(language)
+    voice_name = str(voice_name or "").strip()
+    _can_narrate(task_id, language, voice_name)
+
+    def work(report: Report) -> dict:
+        found = narrate(task_id, language, voice_name, report=report)
+        return {"seconds": (found.get("audio") or {}).get("seconds") or 0,
+                "voice": voice_name}
+
+    return _start(task_id, "narrate", language, work)

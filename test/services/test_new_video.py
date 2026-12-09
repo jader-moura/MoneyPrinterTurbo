@@ -235,7 +235,10 @@ class TestItCoversWhatTheOldPageOffered:
         source = (ROOT / "webui" / "Main.py").read_text(encoding="utf-8")
         block = re.search(r"tts_servers = \[(.*?)\n            \]", source, re.S)
         old = re.findall(r'\("([a-z0-9_-]+)", "', block.group(1))
-        assert set(old) == set(new_video.TTS_SERVER_IDS)
+        # Qwen3-TTS came after the old page and only the editor has it (its
+        # voices are made in the editor's Voices window): the one named
+        # exception the other way.
+        assert set(old) == set(new_video.TTS_SERVER_IDS) - {"qwen3"}
 
     def test_every_setting_the_old_page_remembered_can_be_set_here(self, saved):
         """WebUI 存进 ``[ui]`` 的、和任务参数同名的那些键。"""

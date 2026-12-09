@@ -914,6 +914,17 @@ container = ""
 # 0 leaves it open.
 close_docker_after = 300
 
+# Qwen3-TTS on this computer (local_services/qwen3tts/README.md). Voices are
+# made in the editor's Voices window and chosen as "Qwen3-TTS (local)". Every
+# setting is optional; these are the defaults.
+[qwen3_tts]
+base_url = "http://127.0.0.1:4125/v1"
+# Seconds an idle server waits before exiting (0: never). A video's narration
+# stops it at once either way, to free the graphics card for the pictures.
+idle_exit = 180
+start_timeout = 300
+timeout = 900
+
 [fish_audio]
 # Fish Audio TTS service: https://fish.audio
 # API key: https://fish.audio/app/developers

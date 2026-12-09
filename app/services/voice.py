@@ -31,7 +31,7 @@ from moviepy.audio.io.AudioFileClip import AudioFileClip
 from openai import OpenAI
 
 from app.config import config
-from app.services import bgm, chatterbox_server
+from app.services import bgm, chatterbox_server, qwen3_tts as qwen3_server
 from app.utils import utils
 from app.utils.subtitle_reader import moviepy_subtitles
 from app.utils.subtitle_writer import staged_subtitle_file
@@ -534,6 +534,16 @@ def is_chatterbox_voice(voice_name: str) -> bool:
     return (voice_name or "").startswith("chatterbox:")
 
 
+def is_qwen3_voice(voice_name: str | None) -> bool:
+    return qwen3_server.is_voice(voice_name)
+
+
+def get_qwen3_voices() -> list[str]:
+    """The voices made for Qwen3-TTS on this computer (see the editor's
+    Voices window). Read from their folders: the server is not started."""
+    return qwen3_server.voice_names()
+
+
 def is_fish_audio_voice(voice_name: str) -> bool:
     return (voice_name or "").startswith("fish_audio:")
 
@@ -583,6 +593,8 @@ def is_azure_v1_voice(voice_name: str | None) -> bool:
     if is_elevenlabs_voice(name):
         return False
     if is_chatterbox_voice(name):
+        return False
+    if is_qwen3_voice(name):
         return False
     if is_fish_audio_voice(name):
         return False
@@ -811,6 +823,15 @@ def _single_tts(
         else:
             logger.error(f"Invalid chatterbox voice name format: {voice_name}")
             return None
+    elif is_qwen3_voice(voice_name):
+        qwen_voice = qwen3_server.server_voice(voice_name)
+        if not qwen_voice:
+            logger.error(f"Invalid Qwen3-TTS voice name format: {voice_name}")
+            return None
+        return _openai_compatible_tts(
+            "qwen3-tts", qwen3_server.base_url(), "", "qwen3-tts", qwen_voice,
+            text, voice_rate, voice_file, timeout=qwen3_server.request_timeout(),
+        )
     elif is_fish_audio_voice(voice_name):
         parts = voice_name.split(":")
         reference_id = parts[1] if len(parts) >= 2 else "default"
@@ -851,8 +872,8 @@ def _single_tts(
         logger.error(
             f'unknown voice name "{voice_name}": it matches no TTS provider. '
             "Edge TTS voices look like en-US-AvaNeural; a self-hosted voice "
-            "needs its provider prefix, for example chatterbox:default "
-            "or voxcpm:<id>."
+            "needs its provider prefix, for example chatterbox:default, "
+            "qwen3:<name> or voxcpm:<id>."
         )
         return None
     return azure_tts_v1(text, voice_name, voice_rate, voice_file)
@@ -1285,7 +1306,14 @@ def tts(
     voxcpm_reference_audio: bytes | None = None,
     voxcpm_prompt_audio: bytes | None = None,
     voxcpm_prompt_text: str = "",
+    keep_warm: bool = False,
 ) -> Union[SubMaker, None]:
+    """Record ``text`` in a voice.
+
+    ``keep_warm``: a local voice server (Qwen3-TTS) is left running after
+    this, to read the next try sooner; it stops on its own when idle. Off for
+    a video's narration, whose next stages need the graphics card.
+    """
     recording = dict(
         text=text,
         voice_name=voice_name,
@@ -1296,6 +1324,17 @@ def tts(
         voxcpm_prompt_audio=voxcpm_prompt_audio,
         voxcpm_prompt_text=voxcpm_prompt_text,
     )
+    if is_qwen3_voice(voice_name):
+        # Like Chatterbox below, Qwen3-TTS holds the graphics card while it
+        # runs: started for the recording, stopped after unless kept warm.
+        if not qwen3_server.ensure_running():
+            logger.error("the Qwen3-TTS server could not be started; nothing was recorded")
+            return None
+        try:
+            return _record_narration(**recording)
+        finally:
+            if not keep_warm:
+                qwen3_server.release()
     if not is_chatterbox_voice(voice_name):
         return _record_narration(**recording)
 
@@ -1334,14 +1373,15 @@ def _record_narration(
     # Chatterbox 录得比说得慢：整段旁白一次请求会超时，所以总是分段录制。
     # Chatterbox always records in pieces, pause tags or not: a whole
     # narration in one request outlasts the request.
-    if is_chatterbox_voice(voice_name):
+    if is_chatterbox_voice(voice_name) or is_qwen3_voice(voice_name):
         return _tts_with_pauses(
             text=text,
             voice_name=voice_name,
             voice_rate=voice_rate,
             voice_file=voice_file,
             voice_volume=voice_volume,
-            max_speech_chars=CHATTERBOX_MAX_REQUEST_CHARS,
+            max_speech_chars=(qwen3_server.MAX_REQUEST_CHARS if is_qwen3_voice(voice_name)
+                              else CHATTERBOX_MAX_REQUEST_CHARS),
         )
     # 无停顿标签时，原样直通原始文本，避免无意义的正则处理或空白截断
     if not utils.has_pause_tags(text):

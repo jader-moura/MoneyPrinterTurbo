@@ -532,8 +532,111 @@ class TestTheRoutes:
                           json={"source": "klingon"}).status_code == 400
 
 
+class TestRecordedWithAQwenVoice:
+    """Step 2 without a recording of one's own: the translated script read by
+    a Qwen3-TTS voice, kept as if it had been uploaded."""
+
+    VOICE = "qwen3:Narrator-Male"
+
+    @staticmethod
+    def _reading(said):
+        def tts(text, voice_name, voice_rate, voice_file, **kwargs):
+            said.append({"text": text, "voice": voice_name, "rate": voice_rate})
+            with open(voice_file, "wb") as out:
+                out.write(b"narration")
+            return object()
+        return tts
+
+    def _narrated(self, task_id, **kwargs):
+        said = []
+        with patch.object(language_version.voice_service, "tts",
+                          side_effect=self._reading(said)), \
+                patch.object(language_version.voice_service, "get_audio_duration",
+                             return_value=18.5):
+            found = language_version.narrate(task_id, "es", self.VOICE, **kwargs)
+        return found, said
+
+    def test_the_translated_script_is_read_and_kept_as_the_narration(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        found, said = self._narrated(task_id)
+        assert said == [{"text": language_version.translated_script(task_id, "es"),
+                         "voice": self.VOICE, "rate": 1.0}]
+        assert found["audio"] == {"name": "Recorded with Narrator", "seconds": 18.5,
+                                  "voice": self.VOICE}
+        folder = task_root / task_id / language_version.FOLDER
+        assert (folder / "es.mp3").read_bytes() == b"narration"
+        # Nothing of the recording is left beside it.
+        assert sorted(p.name for p in folder.iterdir()) == ["es.json", "es.mp3"]
+
+    def test_a_script_not_translated_yet_is_translated_first(self, task_root):
+        task_id = _video(task_root)
+        _, answer = _answering()
+        with patch.object(llm, "_generate_response", side_effect=answer):
+            found, said = self._narrated(task_id)
+        assert said[0]["text"].startswith("ES ")
+        assert found["lines_missing"] == 0 and found["audio"]["voice"] == self.VOICE
+
+    def test_it_replaces_an_uploaded_recording(self, task_root, storage):
+        task_id = _video(task_root)
+        _translated(task_id)
+        _uploaded(task_id, storage)
+        found, _ = self._narrated(task_id)
+        assert found["audio"]["name"] == "Recorded with Narrator"
+
+    def test_only_a_qwen_voice_in_a_language_it_speaks(self, task_root):
+        task_id = _video(task_root)
+        with pytest.raises(language_version.LanguageError, match="Qwen3-TTS voices"):
+            language_version.start_narrating(task_id, "es", "en-US-AriaNeural-Female")
+        with pytest.raises(language_version.LanguageError, match="does not speak Arabic"):
+            language_version.start_narrating(task_id, "ar", self.VOICE)
+
+    def test_not_while_a_video_is_being_made(self, task_root):
+        import contextlib
+        task_id = _video(task_root)
+        _translated(task_id)
+
+        @contextlib.contextmanager
+        def taken():
+            yield False
+
+        with patch.object(language_version.config, "try_runtime_config_lock", taken), \
+                pytest.raises(language_version.LanguageError, match="being made"):
+            self._narrated(task_id)
+        assert language_version.draft(task_id, "es")["audio"] is None
+
+    def test_a_voice_that_fails_says_so_and_keeps_nothing(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        with patch.object(language_version.voice_service, "tts",
+                          side_effect=RuntimeError("server gone")), \
+                pytest.raises(language_version.LanguageError, match="server gone"):
+            language_version.narrate(task_id, "es", self.VOICE)
+        assert language_version.draft(task_id, "es")["audio"] is None
+
+    def test_the_route_runs_it_behind_the_editor(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        client = TestClient(asgi.app)
+        said = []
+        with patch.object(language_version.voice_service, "tts",
+                          side_effect=self._reading(said)), \
+                patch.object(language_version.voice_service, "get_audio_duration",
+                             return_value=18.5):
+            started = client.post(f"/api/v1/tasks/{task_id}/languages/es/narrate",
+                                  json={"voice_name": self.VOICE})
+            assert started.status_code == 200, started.text
+            for _ in range(400):
+                job = language_version.job(task_id)
+                if job["state"] != "running":
+                    break
+                __import__("time").sleep(0.01)
+        assert (job["kind"], job["state"], job["error"]) == ("narrate", "done", "")
+        assert job["result"] == {"seconds": 18.5, "voice": self.VOICE}
+
+
 class TestThePage:
-    PAGE = __import__("pathlib").Path(__file__).resolve().parents[2] / "resource/public/editor"
+    PAGE =__import__("pathlib").Path(__file__).resolve().parents[2] / "resource/public/editor"
 
     def test_the_panel_docks_with_the_others_and_its_script_is_loaded_first(self):
         html = (self.PAGE / "index.html").read_text(encoding="utf-8")

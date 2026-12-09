@@ -10,7 +10,8 @@
        was asked has none) and the one to make it in. Choosing the second
        has the titles, the cards and the text for YouTube translated at once;
      1. those translations, to read and correct;
-     2. the narration: a recording the user already has, uploaded here;
+     2. the narration: a recording the user already has, uploaded here, or
+        the script translated and read here by one of their Qwen3-TTS voices;
      3. subtitles, only if wanted: they need the words the recording says,
         pasted or translated from the script;
      4. the video, made as a video of its own in "My videos", with each
@@ -31,7 +32,12 @@ const lang = {
   timer: 0,
   made: null,    // what the last "make" answered: {task_id, name, notes}
   asked: {},     // languages whose translation was started by choosing them
+  voices: null,  // the Qwen3-TTS voices, once read
+  narration: "", // "file" or "voice": how step 2 is done, as last chosen
 };
+
+/** The languages Qwen3-TTS speaks (qwen3_tts.LANGUAGE_CODES). */
+const LANG_QWEN3 = ["en", "pt", "es", "fr", "de", "it", "ru", "ja", "ko", "zh"];
 
 const langEl = (id) => document.getElementById(id);
 
@@ -66,6 +72,7 @@ async function openLanguages() {
   }
   langSay("");
   await loadLanguages();
+  if (langNarration() === "voice") loadLanguageVoices();
 }
 
 function closeLanguages() {
@@ -159,6 +166,7 @@ function drawLanguages() {
 
 async function chooseLanguage(code) {
   lang.code = code;
+  lang.narration = "";
   lang.draft = null;
   lang.made = null;
   langSay("");
@@ -291,11 +299,7 @@ function drawLanguageSteps() {
   if (draft.missing && !translating) langEl("lang-texts-box").open = true;
   langEl("lang-again").disabled = busy;
 
-  const audio = langEl("lang-audio-note");
-  audio.className = "hint";
-  audio.textContent = draft.audio
-    ? `Uploaded: ${draft.audio.name} (${fmt(draft.audio.seconds)}). Choose a file to replace it.`
-    : `Choose the narration recorded in ${name}.`;
+  drawLanguageNarration();
 
   const subtitles = langEl("lang-subtitles").checked;
   langEl("lang-subtitle-box").hidden = !subtitles;
@@ -311,7 +315,7 @@ function drawLanguageSteps() {
   const make = langEl("lang-make");
   make.textContent = draft.version ? `Make the ${name} video again` : `Make the ${name} video`;
   const why = draft.missing ? "Translate the titles and the YouTube text first."
-    : !draft.audio ? "Upload the narration first."
+    : !draft.audio ? "Upload or record the narration first."
     : subtitles && !text ? "Give the subtitles a text, or turn them off."
     : "";
   make.disabled = busy || !!why;
@@ -329,6 +333,121 @@ function drawLanguageSteps() {
     const item = document.createElement("li");
     item.textContent = note;
     notes.appendChild(item);
+  }
+}
+
+/** Step 2: a file of one's own, or the script read by a Qwen3-TTS voice. */
+function drawLanguageNarration() {
+  const draft = lang.draft;
+  if (!draft) return;
+  const busy = langBusy();
+  const name = draft.name;
+  const byVoice = langNarration() === "voice";
+  langEl("lang-narration-file").checked = !byVoice;
+  langEl("lang-narration-voice").checked = byVoice;
+  langEl("lang-file-box").hidden = byVoice;
+  langEl("lang-voice-box").hidden = !byVoice;
+
+  const audio = langEl("lang-audio-note");
+  audio.className = "hint";
+  audio.textContent = draft.audio
+    ? (draft.audio.voice
+      ? `${draft.audio.name} (${fmt(draft.audio.seconds)}). `
+        + (byVoice ? "Record it again to replace it." : "Choose a file to replace it.")
+      : `Uploaded: ${draft.audio.name} (${fmt(draft.audio.seconds)}). `
+        + (byVoice ? "Recording one here replaces it." : "Choose a file to replace it."))
+    : byVoice ? "" : `Choose the narration recorded in ${name}.`;
+  if (!byVoice) return;
+
+  const select = langEl("lang-voice");
+  const voices = lang.voices || [];
+  const speaks = LANG_QWEN3.includes(lang.code);
+  const hint = langEl("lang-voice-hint");
+  hint.className = "hint";
+  if (!speaks) {
+    hint.textContent = `Qwen3-TTS does not speak ${name}. Upload a recording instead.`;
+    hint.className = "hint warn";
+  } else if (lang.voices && !voices.length) {
+    hint.textContent = "You have no Qwen3-TTS voices yet: make one with Voices… "
+      + "(from a recording, your microphone, or a description).";
+    hint.className = "hint warn";
+  } else {
+    // Qwen reads about three and a half times slower than the speech.
+    const characters = (draft.script || draft.lines.map((row) => row.from).join(" ")).length;
+    const minutes = Math.max(1, Math.round(characters / 15 * 3.5 / 60));
+    hint.textContent = (draft.lines_missing
+      ? "The script is translated first. " : "The translated script is read as it is. ")
+      + `Recording takes about ${minutes} min; the graphics card is busy meanwhile.`;
+  }
+  const narrating = busy && lang.info.job.kind === "narrate";
+  langEl("lang-narrate").textContent = narrating ? "Recording…"
+    : draft.audio && draft.audio.voice ? "Record it again" : "Record the narration";
+  langEl("lang-narrate").disabled = busy || !speaks || !select.value;
+  langEl("lang-voice-listen").disabled = busy || !speaks || !select.value;
+  select.disabled = busy || !voices.length;
+}
+
+function langNarration() {
+  if (lang.narration) return lang.narration;
+  return lang.draft && lang.draft.audio && lang.draft.audio.voice ? "voice"
+    : localStorage.getItem("lang-narration") === "voice" ? "voice" : "file";
+}
+
+/** The Qwen3-TTS voices into the Narrator list, keeping the one chosen. */
+async function loadLanguageVoices() {
+  try {
+    const data = await call("GET", "/voices/qwen3");
+    lang.voices = data.voices || [];
+  } catch (error) {
+    lang.voices = [];
+    langSay(`Could not read the voices: ${error.message || error}`, "error");
+  }
+  const select = langEl("lang-voice");
+  const wanted = select.value
+    || (lang.draft && lang.draft.audio && lang.draft.audio.voice)
+    || localStorage.getItem("lang-voice") || "";
+  select.innerHTML = "";
+  for (const voice of lang.voices) {
+    const option = document.createElement("option");
+    option.value = voice.id;
+    option.textContent = voice.gender ? `${voice.name} (${voice.gender})` : voice.name;
+    select.appendChild(option);
+  }
+  if (lang.voices.some((voice) => voice.id === wanted)) select.value = wanted;
+  drawLanguageNarration();
+}
+
+function chooseNarration(how) {
+  lang.narration = how;
+  localStorage.setItem("lang-narration", how);
+  if (how === "voice" && !lang.voices) loadLanguageVoices();
+  drawLanguageNarration();
+}
+
+/** The chosen voice reads the start of the translated script. */
+async function listenLanguageVoice() {
+  const voiceName = langEl("lang-voice").value;
+  if (!voiceName || !lang.draft) return;
+  const said = lang.draft.lines.map((row) => row.to).filter(Boolean);
+  let text = "";
+  for (const line of said) {
+    if (text && (text + " " + line).length > 220) break;
+    text = text ? `${text} ${line}` : line;
+  }
+  const button = langEl("lang-voice-listen");
+  button.disabled = true;
+  langSay(text ? "Reading the start of the script… (the first time takes about half a minute)"
+    : "The script is not translated yet: reading a test line in English.");
+  try {
+    await voicesPlay("POST", "/new-video/voice-preview", {
+      voice_name: voiceName, voice_rate: 1, voice_volume: 1,
+      text: text || "This is how this voice sounds, reading a line of narration.",
+    });
+    langSay("");
+  } catch (error) {
+    langSay(String(error.message || error), "error");
+  } finally {
+    drawLanguageNarration();
   }
 }
 
@@ -372,6 +491,10 @@ function watchLanguageJob() {
     if (job.kind === "make" && job.result) {
       lang.made = job.result;
       langSay(`The ${job.name} video is made. It is in My videos.`);
+    } else if (job.kind === "narrate") {
+      const seconds = (job.result && job.result.seconds) || 0;
+      langSay(`Recorded: ${fmt(seconds)} of ${job.name} narration. Listen to it in `
+        + "the new video once made, or record it again with another voice.");
     } else if (job.kind === "translate") {
       const result = job.result || {};
       const left = (result.missing || 0) + (result.script ? result.lines_missing || 0 : 0);
@@ -465,6 +588,19 @@ langEl("lang-open").addEventListener("click", () => {
     closeLanguages();
     load(lang.draft.version);
   }
+});
+langEl("lang-narration-file").addEventListener("change", () => chooseNarration("file"));
+langEl("lang-narration-voice").addEventListener("change", () => chooseNarration("voice"));
+langEl("lang-voice").addEventListener("change", (event) => {
+  localStorage.setItem("lang-voice", event.target.value);
+  drawLanguageNarration();
+});
+langEl("lang-voice-listen").addEventListener("click", listenLanguageVoice);
+langEl("lang-voice-manage").addEventListener("click", () => openVoicesWindow());
+langEl("lang-narrate").addEventListener("click", () => {
+  const voiceName = langEl("lang-voice").value;
+  if (!voiceName) return;
+  startLanguageJob("/narrate", { voice_name: voiceName }, "Starting…");
 });
 langEl("lang-audio").addEventListener("change", async (event) => {
   const file = event.target.files && event.target.files[0];
