@@ -1718,7 +1718,8 @@ def draw_cast_member(
     _require_task(task_id, request_id)
     return utils.get_response(200, _handle(
         task_id, request_id,
-        lambda: scene_regen_queue.enqueue_cast(task_id, member_id, body.instruction)))
+        lambda: scene_regen_queue.enqueue_cast(
+            task_id, member_id, body.instruction, body.count)))
 
 
 @router.post(
@@ -1771,6 +1772,23 @@ def earlier_cast_picture(
     return utils.get_response(200, _handle(
         task_id, request_id,
         lambda: cast_service.use_earlier(task_id, member_id, body.file)))
+
+
+@router.put(
+    "/tasks/{task_id}/cast/{member_id}/choice",
+    summary="Take one of the candidates as a member's picture, approved",
+)
+def choose_cast_candidate(
+    request: Request,
+    body: CastPictureRequest,
+    task_id: str = Path(..., description="Task ID"),
+    member_id: str = Path(..., max_length=40),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(200, _handle(
+        task_id, request_id,
+        lambda: cast_service.choose(task_id, member_id, body.file)))
 
 
 @router.put(

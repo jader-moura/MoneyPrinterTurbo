@@ -1,6 +1,8 @@
 {
   "Language": "Türkçe",
   "Translation": {
+    "Image Style Cutout Cartoon": "Kesme çizgi film (Blender)",
+    "Image Style Cutout Paper": "Kesme kâğıt (Blender)",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "ChatGPT'ye kodla bağlan",
     "codex.oauth.disconnect": "ChatGPT bağlantısını kes",

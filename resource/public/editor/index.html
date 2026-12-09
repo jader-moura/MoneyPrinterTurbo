@@ -602,8 +602,46 @@
         title="The language model reads every scene and lists who and what comes back, with what each looks like and which scenes show them. It replaces the cast there is.">Find the cast</button>
       <span id="cast-status" class="hint"></span>
       <span class="spacer"></span>
+      <button id="cast-animate-preview" class="btn small" hidden title="Blender animates every scene at half size, quickly: the language model writes each scene's plan first (who stands where, the gestures on the narration's lines, the camera). Each scene's picture is kept in its history.">Animate scenes (preview)</button>
+      <button id="cast-animate" class="btn small" hidden title="Blender animates every scene at full size, with the paper grain finish. Scenes keep the plans already written.">Animate scenes (final)</button>
       <button id="cast-draw-all" class="btn small primary" hidden>Draw them all</button>
       <button id="cast-close" class="btn small">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- The rig of a cast member, for cutout videos (editor-rig.js). -->
+<div id="rig-modal" class="modal" hidden>
+  <div class="modal-box wide rig-box">
+    <h2 id="rig-title">Rig for Blender</h2>
+    <p class="hint">Blender moves this person as a paper puppet: the head, the two
+      arms and the body. Check the cuts: pick a part, then click on the picture
+      to draw its cut from one side of the figure to the other (around a beard,
+      up the inside of a wide sleeve); drag a point to move it, double-click it
+      to take it out. Pick <b>Pivot</b> and click where the part turns. Then
+      save: each part comes back in its own colour.</p>
+    <div id="rig-parts" class="rig-parts"></div>
+    <div class="rig-panes">
+      <div id="rig-stage" class="rig-stage"></div>
+      <div class="rig-side">
+        <div id="rig-preview" class="rig-preview"></div>
+        <div id="rig-test" class="rig-test"></div>
+      </div>
+    </div>
+    <div class="rig-poses-head hint">Other poses (drawn from this picture, for scenes where
+      the person lies asleep, sits or kneels):</div>
+    <div id="rig-poses" class="rig-poses"></div>
+    <div class="modal-foot">
+      <button id="rig-propose" class="btn small" title="Throw the cuts and pivots away and propose them from the picture again.">Propose again</button>
+      <button id="rig-save" class="btn small primary">Save and split</button>
+      <button id="rig-fill" class="btn small" title="The image server draws this picture without the head and arms, to show what they hide (the collar, the shoulders). Queued like a picture; about a minute.">Fill hidden parts</button>
+      <button id="rig-unfill" class="btn small" hidden title="Build without the fill: the body is stretched into what the parts covered.">Without the fill</button>
+      <button id="rig-blink" class="btn small" title="The image server draws this person with closed eyes; only the eyes are kept, as an overlay Blender shows for a blink. Queued; about a minute.">Blinks</button>
+      <button id="rig-run-test" class="btn small" title="Blender turns each part to +30 and -30 degrees in turn. No holes and joints that turn about the right point mean the rig is right.">Rig test</button>
+      <span id="rig-state" class="hint"></span>
+      <span id="rig-status" class="hint"></span>
+      <span class="spacer"></span>
+      <button id="rig-close" class="btn small">Close</button>
     </div>
   </div>
 </div>
@@ -983,6 +1021,7 @@
 <script src="editor-voice.js"></script>
 <script src="editor-cut.js"></script>
 <script src="editor-cast.js"></script>
+<script src="editor-rig.js"></script>
 <script src="editor-languages.js"></script>
 <script src="editor.js"></script>
 </body>

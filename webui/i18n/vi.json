@@ -1,6 +1,8 @@
 {
   "Language": "Tiếng Việt",
   "Translation": {
+    "Image Style Cutout Cartoon": "Hoạt hình cắt ghép (Blender)",
+    "Image Style Cutout Paper": "Cắt giấy (Blender)",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Kết nối ChatGPT bằng mã",
     "codex.oauth.disconnect": "Ngắt kết nối ChatGPT",

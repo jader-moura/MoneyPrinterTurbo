@@ -1,6 +1,8 @@
 {
   "Language": "한국어",
   "Translation": {
+    "Image Style Cutout Cartoon": "컷아웃 만화 (Blender)",
+    "Image Style Cutout Paper": "컷아웃 종이 (Blender)",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "코드로 ChatGPT 연결",
     "codex.oauth.disconnect": "ChatGPT 연결 해제",

@@ -70,6 +70,10 @@ _VIDEO_EXTENSIONS = frozenset(
 
 #: The two ways a scene becomes a generated video clip (see ``scene_video``).
 VIDEO_MODES = ("image", "text")
+#: How a scene's video clip can have been made: by Wan (``VIDEO_MODES``), or
+#: rendered by Blender from a cutout plan (``app.services.cutout``). Not a
+#: mode a scene is marked with for the Wan batch.
+CLIP_MODES = VIDEO_MODES + ("cutout",)
 
 _SCENES_KEY = "scenes"
 #: A cast member's id, as ``cast`` makes them.
@@ -410,6 +414,12 @@ def _normalise_scene(raw: Any, index: int) -> dict:
     animate = str(record.get("animate") or "").strip()
     if animate in VIDEO_MODES:
         scene["animate"] = animate
+    # A cutout video's plan for this scene (``cutout.scene``): who stands
+    # where, the gestures on its lines, the camera. On the scene, so it moves,
+    # is copied and is undone with it.
+    cutout = record.get("cutout")
+    if isinstance(cutout, Mapping) and isinstance(cutout.get("plan"), Mapping):
+        scene["cutout"] = {"plan": dict(cutout["plan"]), "made": str(cutout.get("made") or "")}
     # This scene's material is a generated video clip, and how it was made.
     # Kept only while the scene still shows that clip: every other way of
     # changing a picture (redraw, upload, put an earlier one back) replaces
@@ -522,7 +532,7 @@ def video_record(raw: Any, material: Any) -> dict:
     name = material_key(material)
     if not (
         isinstance(raw, Mapping)
-        and str(raw.get("mode") or "") in VIDEO_MODES
+        and str(raw.get("mode") or "") in CLIP_MODES
         and name
         and material_key(raw.get("file")) == name
     ):

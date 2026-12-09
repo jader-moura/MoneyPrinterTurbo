@@ -167,16 +167,27 @@ function castArmed(key, onSecond) {
   return false;
 }
 
-function castQueue(member, instruction) {
-  return castDo(instruction ? `Changing ${member.name}` : `Drawing ${member.name}`,
+/** How many candidates "Draw … to choose from" draws. */
+function castCandidateCount() {
+  const asked = castData().candidates || {};
+  return asked.default || 4;
+}
+
+function castQueue(member, instruction, count) {
+  const many = count && count > 1 ? count : 1;
+  return castDo(instruction ? `Changing ${member.name}`
+    : many > 1 ? `Drawing ${many} of ${member.name}` : `Drawing ${member.name}`,
     async () => {
       const job = await call("POST", castMemberPath(member, "/draw"),
-        { instruction: instruction || "" });
+        { instruction: instruction || "", count: many });
       await fetchQueue();
       watchQueue();
       const ahead = job && job.position > 1 ? ` ${job.position - 1} ahead of it.` : "";
-      return `${member.name} is queued.${ahead} A picture takes a minute or two; `
-        + "look at it and approve it when it is right.";
+      return many > 1
+        ? `${many} pictures of ${member.name} are queued.${ahead} Choose the one you `
+          + "want when they are drawn: choosing it approves it."
+        : `${member.name} is queued.${ahead} A picture takes a minute or two; `
+          + "look at it and approve it when it is right.";
     });
 }
 
@@ -225,14 +236,20 @@ function castDrawAll() {
   const undrawn = castData().members.filter(
     (member) => !member.file && member.description && !castJobsFor(member).length);
   if (!undrawn.length) return;
+  // A cutout video draws candidates of its people, to choose one each.
+  const cutout = !!castData().cutout;
+  const countOf = (member) =>
+    cutout && member.kind === "character" ? castCandidateCount() : 1;
   return castDo(`Queueing ${undrawn.length} picture${undrawn.length === 1 ? "" : "s"}`,
     async () => {
       for (const member of undrawn) {
-        await call("POST", castMemberPath(member, "/draw"), { instruction: "" });
+        await call("POST", castMemberPath(member, "/draw"),
+          { instruction: "", count: countOf(member) });
       }
       await fetchQueue();
       watchQueue();
-      return `${undrawn.length} queued. Approve each one when it is right.`;
+      return `${undrawn.length} queued. Approve each one, or choose it from its `
+        + "candidates, when it is right.";
     });
 }
 
@@ -275,6 +292,12 @@ function drawCast() {
   all.disabled = castView.busy;
   all.textContent = undrawn.length === members.length
     ? "Draw them all" : `Draw the ${undrawn.length} without a picture`;
+  // A cutout video animates its scenes with Blender once a person is rigged.
+  const rigged = members.some((member) => member.kind === "character" && member.rigged);
+  for (const id of ["cast-animate", "cast-animate-preview"]) {
+    castEl(id).hidden = !data.cutout;
+    castEl(id).disabled = castView.busy || !rigged;
+  }
   for (const kind of Object.keys(CAST_KINDS)) {
     castEl(`cast-add-${kind}`).disabled = castView.busy
       || members.length >= (data.most_members || 12);
@@ -308,7 +331,8 @@ function castCard(member) {
   status.className = "cast-state "
     + (member.approved ? "ok" : member.file ? "waiting" : "none");
   status.textContent = running
-    ? `${running.direction ? "Changing" : "Drawing"} the picture… ${fmt(running.elapsed)}`
+    ? (running.count > 1 ? `Drawing ${running.count} to choose from… ${fmt(running.elapsed)}`
+      : `${running.direction ? "Changing" : "Drawing"} the picture… ${fmt(running.elapsed)}`)
     : drawing ? "Waiting in the queue"
       : member.approved ? "✓ Approved"
         : member.file ? "Waiting for your approval" : "No picture yet";
@@ -361,8 +385,11 @@ function castCard(member) {
 
   const actions = document.createElement("div");
   actions.className = "cast-actions";
+  // A person in a cutout video is chosen from several: the pose matters as
+  // much as the face, and one draw rarely has both right.
+  const cutoutPerson = !!castData().cutout && member.kind === "character";
   const drawIt = button(member.file ? "Draw again" : "Draw",
-    member.file ? "small" : "small primary", () => castQueue(member, ""));
+    member.file || cutoutPerson ? "small" : "small primary", () => castQueue(member, ""));
   drawIt.disabled = drawing || castView.busy || !look.value.trim();
   drawIt.title = !look.value.trim()
     ? "Say what it looks like first: the picture is drawn from that."
@@ -379,8 +406,53 @@ function castCard(member) {
   own.disabled = castView.busy;
   own.title = "Use a picture of your own: a photo of the actor, a drawing, a place "
     + "you know.";
-  actions.append(drawIt, change, own);
+  const several = castCandidateCount();
+  const choices = button(`Draw ${several} to choose from`,
+    cutoutPerson && !member.file ? "small primary" : "small",
+    () => castQueue(member, "", several));
+  choices.disabled = drawing || castView.busy || !look.value.trim();
+  choices.title = cutoutPerson
+    ? "Several pictures in the pose Blender animates (whole figure, from the "
+      + "front, arms a little away from the body). Choose one; choosing it approves it."
+    : "Several pictures from the description, each a little different. Choose "
+      + "one; choosing it approves it.";
+  actions.append(drawIt, choices, change, own);
+  if (castData().cutout && member.kind === "place" && member.approved) {
+    const layers = member.layers || {};
+    const queue = (action, label) => castDo(label, async () => {
+      await call("POST", `/tasks/${encodeURIComponent(state.taskId)}/cutout/jobs`,
+        { anchor: member.id, action, label: member.name });
+      await fetchQueue();
+      watchQueue();
+      return `${label}: queued.`;
+    });
+    const near = button(layers.near ? "Foreground again" : "Foreground", "small",
+      () => queue("near", `The foreground of ${member.name}`));
+    near.title = "A few plants, rocks or jars along the bottom, in front of the people "
+      + "and blurred: it moves faster than the background, for depth.";
+    const check = button("Test in Blender", "small",
+      () => queue("place_test", `A test of ${member.name}`));
+    check.title = "A still of this background with a rigged person of the cast in front.";
+    near.disabled = check.disabled = castView.busy;
+    actions.append(near, check);
+    if (layers.test) {
+      const still = document.createElement("img");
+      still.src = layers.test;
+      still.className = "cast-place-test";
+      still.title = "The background test: open it full size";
+      still.addEventListener("click", () => window.open(layers.test, "_blank", "noopener"));
+      card.appendChild(still);
+    }
+  }
+  if (rigOffered(member)) {
+    const rigIt = button("Rig for Blender…", "small", () => openRig(member));
+    rigIt.title = "Cut this person into head, arms and body, and set where each turns.";
+    rigIt.disabled = castView.busy || drawing;
+    actions.append(rigIt);
+  }
   card.appendChild(actions);
+  const candidates = member.candidates || [];
+  if (candidates.length) card.appendChild(castCandidates(member, candidates, drawing));
 
   if (castView.changing === member.id) {
     const box = document.createElement("div");
@@ -449,6 +521,37 @@ function castCard(member) {
     card.appendChild(strip);
   }
   return card;
+}
+
+/** The candidates drawn together, to choose the member's picture from. */
+function castCandidates(member, candidates, drawing) {
+  const box = document.createElement("div");
+  box.className = "cast-candidates";
+  const label = document.createElement("div");
+  label.className = "hint";
+  label.textContent = `Choose ${member.name}: click a picture to see it full size.`;
+  box.appendChild(label);
+  const grid = document.createElement("div");
+  grid.className = "cast-candidate-grid";
+  candidates.forEach((one, at) => {
+    const cell = document.createElement("div");
+    cell.className = "cast-candidate";
+    const shot = document.createElement("img");
+    shot.src = one.picture;
+    shot.alt = `Candidate ${at + 1}`;
+    shot.title = "Open it full size";
+    shot.addEventListener("click", () => window.open(one.picture, "_blank", "noopener"));
+    const pick = button("Approve this one", "small primary", () =>
+      castDo(`Approving candidate ${at + 1}`, async () => {
+        await call("PUT", castMemberPath(member, "/choice"), { file: one.file });
+        return `${member.name} is approved with candidate ${at + 1}.`;
+      }));
+    pick.disabled = drawing || castView.busy;
+    cell.append(shot, pick);
+    grid.appendChild(cell);
+  });
+  box.appendChild(grid);
+  return box;
 }
 
 /* ---------- a scene's panel ---------- */
@@ -564,6 +667,17 @@ function setUpCast() {
   castEl("cast-close").addEventListener("click", closeCast);
   castEl("cast-find").addEventListener("click", castFind);
   castEl("cast-draw-all").addEventListener("click", castDrawAll);
+  const animate = (preview) => castDo("Queueing the scenes", async () => {
+    const queued = await call("POST",
+      `/tasks/${encodeURIComponent(state.taskId)}/cutout/animate`, { preview });
+    await fetchQueue();
+    watchQueue();
+    return `${queued.plans} plan${queued.plans === 1 ? "" : "s"} and ${queued.renders} `
+      + `render${queued.renders === 1 ? "" : "s"} queued. Each scene becomes its clip when `
+      + "it is done; render the video as usual after.";
+  });
+  castEl("cast-animate-preview").addEventListener("click", () => animate(true));
+  castEl("cast-animate").addEventListener("click", () => animate(false));
   for (const kind of Object.keys(CAST_KINDS)) {
     castEl(`cast-add-${kind}`).addEventListener("click", () => castAdd(kind));
   }

@@ -1,6 +1,8 @@
 {
   "Language": "Русский",
   "Translation": {
+    "Image Style Cutout Cartoon": "Перекладка: мультфильм (Blender)",
+    "Image Style Cutout Paper": "Перекладка: бумага (Blender)",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Подключить ChatGPT по коду",
     "codex.oauth.disconnect": "Отключить ChatGPT",

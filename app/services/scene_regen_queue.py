@@ -77,6 +77,10 @@ CAST = "cast"
 # The language model reading the scenes to find the cast (``cast.find``). On
 # the card too, as Ollama, the way writing a prompt is.
 CAST_FIND = "cast_find"
+# Cutout animation work (``app.services.cutout.jobs``): the rig's fill and
+# test, blinks, a scene rendered by Blender. The image server or Blender, so
+# the card again. ``anchor`` is a member or a scene; ``direction`` the action.
+CUTOUT = "cutout"
 
 
 class _Job:
@@ -109,6 +113,7 @@ class _Job:
         "caption",
         "added",
         "voice",
+        "count",
     )
 
     def __init__(
@@ -178,6 +183,8 @@ class _Job:
         self.added: Optional[float] = None
         # Another narrator than the video's own, for this line; "" is its own.
         self.voice = ""
+        # A cast picture: how many candidates to draw (1 = the picture itself).
+        self.count = 1
         if photo is not None:
             self.from_photo = True
             self.reference = photo.payload()
@@ -192,6 +199,7 @@ class _Job:
             elapsed = 0.0
         return {
             "voice": self.voice,
+            "count": self.count,
             "id": self.id,
             "task_id": self.task_id,
             "index": self.index,
@@ -481,10 +489,11 @@ def _waiting_or_running(task_id: str, kind: str, anchor: str = "") -> bool:
     )
 
 
-def enqueue_cast(task_id: str, member_id: Any, instruction: str = "") -> dict:
+def enqueue_cast(task_id: str, member_id: Any, instruction: str = "", count: Any = 1) -> dict:
     """Queue a cast member's picture: drawn from its description, or, with an
-    ``instruction``, changed from the picture it has. Returns at once."""
-    asked = cast.check_draw(task_id, member_id, instruction)
+    ``instruction``, changed from the picture it has; or ``count`` candidates
+    to choose from. Returns at once."""
+    asked = cast.check_draw(task_id, member_id, instruction, count)
     job = _Job(
         task_id=task_id,
         index=-1,
@@ -495,6 +504,7 @@ def enqueue_cast(task_id: str, member_id: Any, instruction: str = "") -> dict:
         kind=CAST,
         direction=asked["instruction"],
     )
+    job.count = asked["count"]
     with _LOCK:
         if _waiting_or_running(task_id, CAST, asked["id"]):
             raise SceneError(f"the picture of {asked['name']} is already being drawn")
@@ -865,6 +875,9 @@ def _run(job: _Job) -> None:
     if job.kind in (CAST, CAST_FIND):
         _run_cast(job)
         return
+    if job.kind == CUTOUT:
+        _run_cutout(job)
+        return
     _run_material(job)
 
 
@@ -881,8 +894,8 @@ def _run_cast(job: _Job) -> None:
                 else "nobody and nothing comes back in several scenes"
             )
         else:
-            member = cast.draw(job.task_id, job.anchor, job.direction)
-            job.material = member["file"]
+            member = cast.draw(job.task_id, job.anchor, job.direction, job.count)
+            job.material = (member["candidates"] or [""])[0] if job.count > 1 else member["file"]
     except SceneError as exc:
         job.state = FAILED
         job.error = str(exc)
@@ -891,6 +904,56 @@ def _run_cast(job: _Job) -> None:
         job.state = FAILED
         job.error = f"unexpected error: {exc}"
         logger.exception(f"queued {job.kind} job for task {job.task_id} hit an unexpected error")
+    else:
+        job.state = DONE
+    finally:
+        job.finished_at = time.time()
+        with _LOCK:
+            _RUNNING = None
+            _remember(job)
+
+
+def enqueue_cutout(task_id: str, anchor: Any, action: str, keyword: str = "") -> dict:
+    """Queue one piece of cutout work (``cutout.jobs.ACTIONS``). Returns at once."""
+    from app.services.cutout import jobs
+
+    anchor = str(anchor or "").strip()
+    if action not in jobs.ACTIONS:
+        raise SceneError(f"there is no cutout action {action!r}")
+    if not anchor:
+        raise SceneError("say what the cutout work is for")
+    scene_editor._require_idle(task_id)
+    job = _Job(task_id=task_id, index=-1, keyword=keyword or anchor, image_style=None,
+               anchor=anchor, kind=CUTOUT, direction=action)
+    with _LOCK:
+        busy = [one for one in list(_QUEUE) + ([_RUNNING] if _RUNNING is not None else [])
+                if one.task_id == task_id and one.kind == CUTOUT and one.anchor == anchor
+                and one.direction == action]
+        if busy:
+            raise SceneError(f"{jobs.label(action).lower()} is already queued for {keyword or anchor}")
+        _QUEUE.append(job)
+        position = len(_QUEUE)
+        _ensure_worker()
+        _READY.notify()
+    logger.info(f"queued cutout {action} for {anchor} of {task_id} (position {position})")
+    return job.payload(position)
+
+
+def _run_cutout(job: _Job) -> None:
+    """Cutout work; its note is kept as the job's prompt, a failure in its words."""
+    global _RUNNING
+    from app.services.cutout import jobs
+
+    try:
+        job.prompt = jobs.run(job.task_id, job.anchor, job.direction)
+    except SceneError as exc:
+        job.state = FAILED
+        job.error = str(exc)
+        logger.warning(f"cutout {job.direction} for task {job.task_id} failed: {exc}")
+    except Exception as exc:  # noqa: BLE001 - the worker must outlive one bad job
+        job.state = FAILED
+        job.error = f"unexpected error: {exc}"
+        logger.exception(f"cutout {job.direction} for task {job.task_id} hit an unexpected error")
     else:
         job.state = DONE
     finally:

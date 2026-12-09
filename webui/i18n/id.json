@@ -1,6 +1,8 @@
 {
   "Language": "Bahasa Indonesia",
   "Translation": {
+    "Image Style Cutout Cartoon": "Kartun potongan (Blender)",
+    "Image Style Cutout Paper": "Potongan kertas (Blender)",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Hubungkan ChatGPT dengan kode",
     "codex.oauth.disconnect": "Putuskan ChatGPT",

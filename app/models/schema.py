@@ -937,6 +937,8 @@ class CastDrawRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     instruction: str = Field(default="", max_length=400)
+    # More than one: candidates to choose one from (``cast.choose``).
+    count: int = Field(default=1, ge=1, le=6)
 
 
 class CastApprovalRequest(BaseModel):

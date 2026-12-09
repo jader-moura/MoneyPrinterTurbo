@@ -32,3 +32,4 @@ litellm==1.103.1
 # Arabic-script subtitle shaping (HarfBuzz + FreeType wheels, no system libraries)
 khatt[video]==0.4.0
 yt-dlp
+jsonschema>=4.17

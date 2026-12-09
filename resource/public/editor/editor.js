@@ -442,6 +442,7 @@ async function refresh() {
   draw();
   // The cast came with the timeline: its window, when open, shows it again.
   castRefreshed();
+  rigRefreshed();
   // 旁白可能刚重录过，导演项的位置跟着旁白走：重新问一次。
   loadDirection();
 }
@@ -799,7 +800,8 @@ function drawQueue() {
       ? `Recording narration line ${running.line + 1} again`
       : running.kind === "cast_find" ? "Finding the cast"
         : running.kind === "cast" ? `Drawing ${running.keyword} for the cast`
-          : `Regenerating scene ${running.index + 1}`) + ` · ${fmt(running.elapsed)}`
+          : running.kind === "cutout" ? `${cutoutJobLabel(running)} · ${running.keyword}`
+            : `Regenerating scene ${running.index + 1}`) + ` · ${fmt(running.elapsed)}`
       + (waiting ? ` · ${waiting} waiting` : "")
       + (writingNote ? ` · ${writingNote}` : "")
     : waiting
@@ -867,7 +869,17 @@ function drawQueue() {
     // 所以这一行要分得出来是哪一种，否则"正在出图"会盖在一个根本没在出图
     // 的活上。
     const writingOne = job.kind === "prompt";
-    if (ofCast) {
+    if (job.kind === "cutout") {
+      // Cutout work (editor-rig.js): a member's rig or blinks, a scene's render.
+      const reason = String(job.error || "unknown error").replace(/\s+/g, " ").trim();
+      label.textContent = `${cutoutJobLabel(job)} · ${job.keyword} · ` + (
+        job.state === "running" ? `working ${fmt(job.elapsed)}`
+          : job.state === "queued"
+            ? "waiting" + (job.position > 1 ? ` (${job.position - 1} ahead)` : " (next)")
+            : job.state === "done" ? (job.prompt || "done") + ` in ${fmt(job.elapsed)}`
+              : `failed: ${reason}`);
+      if (job.state === "failed") label.title = String(job.error || "");
+    } else if (ofCast) {
       const reason = String(job.error || "unknown error").replace(/\s+/g, " ").trim();
       const finding = job.kind === "cast_find";
       label.textContent = `${where} · ` + (
@@ -1078,6 +1090,7 @@ ui.approveOne.addEventListener("click", async () => {
 ui.approveCast.addEventListener("click", openCast);
 ui.castToggle.addEventListener("click", openCast);
 setUpCast();
+setUpRig();
 
 ui.approveDraw.addEventListener("click", async () => {
   if (state.busy) return;
@@ -6250,6 +6263,7 @@ const STYLE_LABELS = {
   claymation: "Claymation", paper_cutout: "Paper cut-out",
   engraving: "Old engraving", low_poly: "Low-poly", noir: "Film noir",
   cyberpunk: "Cyberpunk neon",
+  cutout_cartoon: "Cutout cartoon (Blender)", cutout_paper: "Cutout paper (Blender)",
 };
 
 function styleLabel(id) {

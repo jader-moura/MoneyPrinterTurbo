@@ -1,6 +1,8 @@
 {
   "Language": "Català",
   "Translation": {
+    "Image Style Cutout Cartoon": "Retallable de dibuix (Blender)",
+    "Image Style Cutout Paper": "Retallable de paper (Blender)",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Connecta ChatGPT amb un codi",
     "codex.oauth.disconnect": "Desconnecta ChatGPT",

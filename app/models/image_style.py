@@ -64,6 +64,11 @@ class ImageStyle:
     # said of an empty road it put two little figures on it, and of a
     # house's clay jars it gave them eyes.
     of_people: str = ""
+    # A look that Blender can animate as cutout puppets (app/services/cutout):
+    # flat colours and outlines, so a figure splits cleanly into parts. A
+    # video in such a style draws its cast's people in the pose the split
+    # needs (``app.services.cutout.style``).
+    cutout: bool = False
 
 
 # Claymation, rewritten for Qwen-Image-Edit, which drew the old wording as a
@@ -288,6 +293,34 @@ IMAGE_STYLE_PRESETS = (
         "{term}, cyberpunk illustration, night scene lit by pink and blue neon"
         " light, wet reflective surfaces, futuristic glow, highly detailed",
     ),
+    # The two cutout looks: pictures Blender moves as paper puppets. No
+    # shading, gradients or shadows, which would show as seams when a part
+    # turns, and the same eyes everywhere, which blinks are drawn over.
+    # "Plain solid background" is said of a cast member's own picture
+    # (``cutout.style``), not here: a scene's background is a place.
+    ImageStyle(
+        "cutout_cartoon",
+        "Image Style Cutout Cartoon",
+        "{term}. 2D flat cartoon illustration, thick uniform black outlines,"
+        " flat solid colors, no gradients, no shading, no lighting effects,"
+        " simple rounded shapes, big round white eyes with black pupils,"
+        " subtle paper grain texture, children's book style",
+        # Said of a place, it put eyes on a lighthouse.
+        of_people="big round white eyes with black pupils,",
+        cutout=True,
+    ),
+    ImageStyle(
+        "cutout_paper",
+        "Image Style Cutout Paper",
+        "{term}. 2D paper cutout illustration, every shape cut from matte"
+        " coloured construction paper with clean edges, thick uniform black"
+        " outlines, flat solid colors, no gradients, no shading, no drop"
+        " shadows, no lighting effects, simple rounded shapes, big round white"
+        " eyes with black pupils, visible paper fibre texture, children's book"
+        " style",
+        of_people="big round white eyes with black pupils,",
+        cutout=True,
+    ),
 )
 
 IMAGE_STYLES = {style.style_id: style for style in IMAGE_STYLE_PRESETS}
@@ -348,6 +381,12 @@ def current_template(template) -> str:
         if text in style.former:
             return style.template
     return text
+
+
+def is_cutout(template) -> bool:
+    """Whether ``template`` is one of the cutout looks (``ImageStyle.cutout``)."""
+    text = current_template(template)
+    return any(style.cutout and style.template == text for style in IMAGE_STYLE_PRESETS)
 
 
 def for_nobody(template) -> str:

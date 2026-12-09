@@ -2896,3 +2896,48 @@ canvas.wave {
   font: inherit;
   font-size: 12px;
 }
+
+/* Candidates of a cast member, drawn together to choose one from. */
+.cast-candidates { display: flex; flex-direction: column; gap: 6px; }
+.cast-candidate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+.cast-candidate { display: flex; flex-direction: column; gap: 4px; }
+.cast-candidate img {
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: contain;
+  background: var(--panel-2);
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  cursor: zoom-in;
+}
+.cast-candidate img:hover { border-color: var(--accent); }
+
+/* The rig of a cast member (editor-rig.js). */
+.rig-box { width: min(1180px, 100%); }
+.rig-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.rig-parts .btn { border-left-width: 4px; }
+.rig-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.rig-stage { position: relative; height: 66vh; display: flex; justify-content: center; }
+.rig-stage img { height: 100%; width: auto; user-select: none; border-radius: 4px; }
+.rig-overlay { position: absolute; top: 0; height: 100%; aspect-ratio: auto; cursor: crosshair; }
+.rig-stage img + .rig-overlay { left: 50%; transform: translateX(-50%); }
+.rig-cut { fill: none; stroke-width: 4; opacity: 0.75; vector-effect: non-scaling-stroke; }
+.rig-cut.chosen { stroke-width: 6; opacity: 1; }
+.rig-point { stroke: #000; stroke-width: 2; cursor: move; vector-effect: non-scaling-stroke; }
+.rig-pivot { stroke: #000; stroke-width: 2; cursor: move; opacity: 0.8; vector-effect: non-scaling-stroke; }
+.rig-pivot.chosen { opacity: 1; stroke-width: 3; }
+.rig-side { display: flex; flex-direction: column; gap: 8px; height: 66vh; }
+.rig-preview { flex: 1; min-height: 0; display: flex; justify-content: center; }
+.rig-preview img { height: 100%; width: auto; border-radius: 4px; }
+.rig-test video { width: 100%; max-height: 30vh; background: #000; border-radius: 4px; }
+.rig-preview { gap: 8px; align-items: flex-start; }
+.rig-preview img.rig-blink { height: auto; width: 45%; align-self: center; }
+.rig-poses-head { margin-top: 8px; }
+.rig-poses { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.rig-pose { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.rig-pose img { height: 110px; max-width: 200px; object-fit: contain; background: #e9e9e9; border-radius: 4px; }
+.cast-place-test { width: 100%; border-radius: 4px; cursor: zoom-in; margin-top: 4px; }

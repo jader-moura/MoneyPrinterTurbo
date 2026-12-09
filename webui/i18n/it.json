@@ -1,6 +1,8 @@
 {
   "Language": "Italiano",
   "Translation": {
+    "Image Style Cutout Cartoon": "Ritaglio cartone (Blender)",
+    "Image Style Cutout Paper": "Ritaglio di carta (Blender)",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Collega ChatGPT con un codice",
     "codex.oauth.disconnect": "Disconnetti ChatGPT",

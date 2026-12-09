@@ -244,6 +244,10 @@ openai_image_api_keys = []
 # beside the image server by default; name it here if yours lives elsewhere.
 # See local_services/wanvideo/README.md for setup, speed and memory.
 # wan_video_python = "C:\\path\\to\\genserver\\.venv\\Scripts\\python.exe"
+# Cutout animation (2D puppets moved by Blender) needs Blender 5.x. It is found
+# on PATH or unpacked under %LOCALAPPDATA%\Programs\Blender; name it here
+# otherwise. See docs/cutout-animation.md.
+# blender_path = "C:\\path\\to\\blender-5.3.1-windows-x64\\blender.exe"
 # Any image model id your endpoint accepts, for example a local SD checkpoint
 # alias or a provider model name. "zimage-turbo" is genserver's.
 # "qwen-image-edit-2511" draws every picture with Qwen-Image-Edit instead: the

@@ -51,6 +51,7 @@ from loguru import logger
 from app.config import config
 from app.services import llm, material, reference_image, scene_manifest, scene_plan
 from app.services import task_artifacts
+from app.services.cutout import style as cutout_style
 from app.services.scene_manifest import SceneError
 from app.utils import utils
 
@@ -125,6 +126,12 @@ def _clean(raw: Any) -> Optional[dict]:
         "approved": bool(raw.get("approved")) and _FILE.fullmatch(picture) is not None,
         "made": str(raw.get("made") or ""),
         "earlier": earlier,
+        # Pictures drawn together to choose one from (``draw`` with a count);
+        # choosing one makes it the picture, approved (``choose``).
+        "candidates": [
+            str(one) for one in raw.get("candidates") or []
+            if isinstance(one, str) and _FILE.fullmatch(one)
+        ][:cutout_style.MOST_CANDIDATES],
     }
 
 
@@ -203,8 +210,24 @@ def describe(task_id: str, endpoint: str = "", *, check: bool = True) -> dict:
                 {"file": name, "picture": picture_url(task_id, name, endpoint)}
                 for name in one["earlier"]
             ],
+            "candidates": [
+                {"file": name, "picture": picture_url(task_id, name, endpoint)}
+                for name in one["candidates"]
+            ],
             "scenes": where.get(one["id"], []),
         })
+    cutout = _is_cutout_video(task_id)
+    if cutout:
+        from app.services.cutout import places
+
+        from app.services.cutout import rig as cutout_rig
+
+        rigged = {one["id"] for one in cutout_rig.rigged_members(task_id)}
+        for one in shown:
+            if one["kind"] == "place":
+                one["layers"] = places.describe(task_id, one["id"], endpoint)
+            elif one["kind"] == "character":
+                one["rigged"] = one["id"] in rigged
     waiting = [one["name"] for one in listed if not one["approved"]]
     described = {
         "members": shown,
@@ -215,6 +238,10 @@ def describe(task_id: str, endpoint: str = "", *, check: bool = True) -> dict:
         # The scenes can be drawn: nobody in the cast, or everybody approved.
         "ready": not waiting,
         "waiting": waiting,
+        # A cutout video: its people are drawn in the pose Blender needs.
+        "cutout": cutout,
+        "candidates": {"default": cutout_style.DEFAULT_CANDIDATES,
+                       "most": cutout_style.MOST_CANDIDATES},
     }
     if check:
         from app.services import scene_editor
@@ -227,6 +254,16 @@ def describe(task_id: str, endpoint: str = "", *, check: bool = True) -> dict:
             else availability()
         )
     return described
+
+
+def _is_cutout_video(task_id: str) -> bool:
+    from app.services import scene_editor
+
+    try:
+        params = scene_editor.load_params(task_id)
+    except Exception:  # noqa: BLE001 - a video without params is not cutout
+        return False
+    return cutout_style.is_cutout(getattr(params, "image_prompt_template", ""))
 
 
 _AVAILABLE: dict = {"at": 0.0, "answer": None}
@@ -438,6 +475,24 @@ def use_earlier(task_id: str, member_id: Any, name: Any) -> dict:
     return member
 
 
+def choose(task_id: str, member_id: Any, name: Any) -> dict:
+    """Takes one of the candidates drawn together as the member's picture, and
+    approves it: choosing it is the approval. The others stay on disk."""
+    wanted = str(name or "").strip()
+    with _editing(task_id):
+        listed = members(task_id)
+        member = _find(listed, member_id)
+        if wanted not in member["candidates"]:
+            raise CastError(f"{wanted!r} is not one of the candidates for {member['name']}")
+        if not os.path.isfile(_path(task_id, wanted)):
+            raise CastError("that picture is no longer on disk")
+        _put_picture(member, wanted, made="chosen")
+        member["approved"] = True
+        member["candidates"] = []
+        _save(task_id, listed)
+    return member
+
+
 def _put_picture(member: dict, name: str, *, made: str) -> None:
     if member["file"] and member["file"] != name:
         member["earlier"] = ([member["file"]] + [
@@ -511,9 +566,10 @@ def keep_upload(task_id: str, member_id: Any, raw: bytes, filename: str = "") ->
     return member
 
 
-def check_draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
+def check_draw(task_id: str, member_id: Any, instruction: Any = "", count: Any = 1) -> dict:
     """What drawing a member's picture needs, checked when it is asked for
-    rather than minutes later in the queue."""
+    rather than minutes later in the queue. ``count`` above 1 draws that many
+    candidates to choose from."""
     from app.services import scene_editor
 
     _require_idle(task_id)
@@ -532,7 +588,15 @@ def check_draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
         raise CastError(
             f"say what {member['name']} looks like first: the picture is drawn "
             "from that")
-    return {**member, "instruction": change}
+    try:
+        many = int(count)
+    except (TypeError, ValueError):
+        raise CastError("the number of candidates is a whole number") from None
+    if not 1 <= many <= cutout_style.MOST_CANDIDATES:
+        raise CastError(f"draw from 1 to {cutout_style.MOST_CANDIDATES} candidates at a time")
+    if change and many > 1:
+        raise CastError("a change is made to the one picture there is, not to candidates")
+    return {**member, "instruction": change, "count": many}
 
 
 #: Words that put somebody into a place's picture. Qwen-Image-Edit draws what a
@@ -581,11 +645,16 @@ def place_look(description: str) -> str:
     return " ".join(kept).strip().rstrip(",;")
 
 
-def sheet_prompt(member: dict) -> str:
+def sheet_prompt(member: dict, cutout: bool = False) -> str:
     """What a member's own picture shows: one of them, whole, plainly lit, on
     nothing. The scenes are drawn with it, so anything else in it (a second
-    person, a busy background) would be carried into every scene."""
+    person, a busy background) would be carried into every scene.
+
+    ``cutout``: a person in a cutout video stands the way its parts are cut
+    apart and moved by Blender (``cutout.style.CHARACTER_POSE``)."""
     look = member["description"]
+    if cutout and member["kind"] == "character":
+        return cutout_style.character_prompt(look)
     # The background is asked for without naming what should not be on it:
     # "no ground, water or scenery" drew clay waves at Maria's feet.
     if member["kind"] == "character":
@@ -625,12 +694,16 @@ def _size_of(data: bytes) -> str:
         return f"{opened.width}x{opened.height}"
 
 
-def draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
+def draw(task_id: str, member_id: Any, instruction: Any = "", count: Any = 1) -> dict:
     """Draws a member's picture, or changes the one it has. Slow (a minute or
-    more): the queue runs it. The new picture is not approved."""
+    more): the queue runs it. The new picture is not approved.
+
+    With ``count`` above 1 it draws that many candidates instead, each from
+    its own seed, and leaves the picture the member has alone: the user
+    chooses one (``choose``)."""
     from app.services import scene_editor
 
-    asked = check_draw(task_id, member_id, instruction)
+    asked = check_draw(task_id, member_id, instruction, count)
     params = scene_editor.load_params(task_id)
     template = scene_editor._image_prompt_template(params, None)
     try:
@@ -653,12 +726,18 @@ def draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
         # sentences about the water or the sky its description happens to
         # mention ("a sailor's cap") would draw them around it. A place is the
         # world of its scenes, and gets them (``ImageStyle.if_shown``).
+        # A place in a cutout video is a background behind the puppets: the
+        # frame's own shape.
+        size = ("1536x864" if asked["kind"] == "place" and cutout_style.is_cutout(template)
+                else SIZES[asked["kind"]])
         payload = {
-            "model": model, "n": 1, "size": SIZES[asked["kind"]],
+            "model": model, "n": 1, "size": size,
             "prompt": material._openai_image_prompt(
-                sheet_prompt(asked), template, alone=asked["kind"] != "place",
-                nobody=asked["kind"] != "character"),
+                sheet_prompt(asked, cutout_style.is_cutout(template)), template,
+                alone=asked["kind"] != "place", nobody=asked["kind"] != "character"),
         }
+    if asked["count"] > 1:
+        return _draw_candidates(task_id, asked, endpoint, payload)
     logger.info(
         f"drawing {asked['name']} ({asked['kind']}) for the cast of {task_id}"
         + (f", changed: {asked['instruction']!r}" if asked["instruction"] else "")
@@ -688,6 +767,39 @@ def draw(task_id: str, member_id: Any, instruction: Any = "") -> dict:
 # ---------------------------------------------------------------------------
 # Drawing the scenes
 # ---------------------------------------------------------------------------
+
+
+def _draw_candidates(task_id: str, asked: dict, endpoint: str, payload: dict) -> dict:
+    """``count`` pictures from one prompt, each from its own seed. One that
+    fails does not lose the others; none at all is an error."""
+    import random
+
+    first = random.randrange(0, 2**31 - 1 - cutout_style.MOST_CANDIDATES)
+    drawn: list[str] = []
+    failures: list[str] = []
+    logger.info(f"drawing {asked['count']} candidates of {asked['name']} for the cast of {task_id}")
+    for number in range(asked["count"]):
+        try:
+            raw, failure = material._request_openai_image(
+                endpoint, {**payload, "seed": first + number})
+            if raw is None:
+                failures.append(str(failure))
+                continue
+            drawn.append(_keep(task_id, asked["id"], _png(raw)))
+        except Exception as exc:  # noqa: BLE001 - the next seed may still draw
+            failures.append(str(exc))
+    if not drawn:
+        raise CastError(f"no candidate of {asked['name']} was drawn: "
+                        + (failures[0] if failures else "no picture came back"))
+    with _editing(task_id):
+        listed = members(task_id)
+        member = _find(listed, asked["id"])
+        member["candidates"] = drawn
+        _save(task_id, listed)
+    if failures:
+        logger.warning(f"{len(failures)} of {asked['count']} candidates of {asked['name']} "
+                       f"were not drawn: {failures[0]}")
+    return member
 
 
 def not_approved(task_id: str) -> list[dict]:
