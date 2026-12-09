@@ -298,12 +298,13 @@ def qwen3_voice_from_recording(
     name: str = Form(..., max_length=40),
     gender: str = Form("", max_length=10),
     transcript: str = Form("", max_length=2000),
+    language: str = Form("", max_length=12),
 ):
     request_id = base.get_task_id(request)
     with _qwen3_gpu(request_id):
         try:
             meta = qwen3_tts.voice_from_recording(
-                name, gender, file.filename or "", file.file, transcript)
+                name, gender, file.filename or "", file.file, transcript, language)
         except qwen3_tts.Qwen3Error as exc:
             raise _qwen3_refused(request_id, exc) from exc
     return utils.get_response(200, meta)
@@ -314,7 +315,7 @@ def qwen3_design_voice(
     request: Request,
     description: str = Body(..., embed=True, min_length=3, max_length=500),
     text: str = Body(..., embed=True, min_length=3, max_length=400),
-    language: str = Body("english", embed=True, max_length=20),
+    language: str = Body("en-US", embed=True, max_length=20),
 ):
     request_id = base.get_task_id(request)
     with _qwen3_gpu(request_id):
@@ -357,6 +358,20 @@ def qwen3_reference(request: Request, name: str = Path(..., max_length=60)):
     except qwen3_tts.Qwen3Error as exc:
         raise _qwen3_refused(request_id, exc, 404) from exc
     return FileResponse(str(path), media_type="audio/wav")
+
+
+@router.put("/voices/qwen3/{name}/language", summary="Say which language a voice speaks")
+def qwen3_voice_language(
+    request: Request,
+    name: str = Path(..., max_length=60),
+    language: str = Body(..., embed=True, max_length=12),
+):
+    request_id = base.get_task_id(request)
+    try:
+        meta = qwen3_tts.set_language(name, language)
+    except qwen3_tts.Qwen3Error as exc:
+        raise _qwen3_refused(request_id, exc) from exc
+    return utils.get_response(200, meta)
 
 
 @router.delete("/voices/qwen3/{name}", summary="Delete a Qwen3-TTS voice")
@@ -3235,7 +3250,8 @@ def narrate_language(
     _require_task(task_id, request_id)
     return utils.get_response(200, _handle(
         task_id, request_id,
-        lambda: language_version.start_narrating(task_id, language, body.voice_name)))
+        lambda: language_version.start_narrating(task_id, language, body.voice_name,
+                                                 body.speed)))
 
 
 @router.post(

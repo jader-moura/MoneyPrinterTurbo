@@ -1426,6 +1426,8 @@ class LanguageNarrateRequest(BaseModel):
     """The voice to record the translated script with (``qwen3:<name>``)."""
 
     voice_name: str = Field(..., min_length=1, max_length=120)
+    #: 1.0 is the voice's own pace (the pace of the recording it was made from).
+    speed: float = Field(1.0, ge=0.5, le=2.0)
 
 
 class LanguageTranslateRequest(BaseModel):

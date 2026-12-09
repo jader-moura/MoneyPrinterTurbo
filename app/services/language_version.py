@@ -564,12 +564,13 @@ def narrate(task_id: str, language: Any, voice_name: Any, *,
         raise LanguageError(
             f"some sentences of the script could not be translated into {name}; "
             "translate the script and fill them in, then record it")
-    if rate is None:
-        params = scene_manifest.load_raw(task_id).get("params") or {}
-        try:
-            rate = float(params.get("voice_rate") or 1.0)
-        except (TypeError, ValueError):
-            rate = 1.0
+    # The video's own voice_rate belongs to its narrator (0.8 for a Kokoro
+    # voice slows it to sound calm): a cloned voice already speaks at the pace
+    # of its recording, and slowed again it drags.
+    try:
+        rate = max(0.5, min(2.0, float(rate or 1.0)))
+    except (TypeError, ValueError):
+        rate = 1.0
     label = _voice_label(voice_name)
 
     # The narrator says nothing about how far it is: the bar moves on a
@@ -1345,14 +1346,16 @@ def start_making(task_id: str, language: Any) -> dict:
                   lambda report: make(task_id, language, report))
 
 
-def start_narrating(task_id: str, language: Any, voice_name: Any) -> dict:
-    """Record the narration behind the editor; :func:`job` says how far it is."""
+def start_narrating(task_id: str, language: Any, voice_name: Any,
+                    speed: float = 1.0) -> dict:
+    """Record the narration behind the editor; :func:`job` says how far it is.
+    ``speed``: 1.0 is the voice's own pace."""
     language = _language(language)
     voice_name = str(voice_name or "").strip()
     _can_narrate(task_id, language, voice_name)
 
     def work(report: Report) -> dict:
-        found = narrate(task_id, language, voice_name, report=report)
+        found = narrate(task_id, language, voice_name, report=report, rate=speed)
         return {"seconds": (found.get("audio") or {}).get("seconds") or 0,
                 "voice": voice_name}
 

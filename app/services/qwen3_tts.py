@@ -21,6 +21,7 @@ Settings, all optional, under ``[qwen3_tts]`` in config.toml: ``base_url``
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -44,12 +45,35 @@ DEFAULT_START_TIMEOUT = 300
 DEFAULT_TIMEOUT = 900
 MAX_REQUEST_CHARS = 1000
 POLL_SECONDS = 1
-LANGUAGES = (
-    ("english", "English"), ("portuguese", "Portuguese"), ("spanish", "Spanish"),
-    ("french", "French"), ("german", "German"), ("italian", "Italian"),
-    ("russian", "Russian"), ("japanese", "Japanese"), ("korean", "Korean"),
-    ("chinese", "Chinese"),
+#: What a voice can be made to speak: (tag, label, Qwen's language, accent).
+#: Qwen has one Portuguese and one Spanish; the region is said to it in
+#: words when a voice is made from a description (the accent), and a voice
+#: copied from a recording speaks as the recording does.
+LOCALES = (
+    ("en-US", "English (US)", "english", "an American English accent"),
+    ("en-GB", "English (UK)", "english", "a British English accent"),
+    ("pt-BR", "Portuguese (Brazil)", "portuguese", "a Brazilian Portuguese accent"),
+    ("pt-PT", "Portuguese (Portugal)", "portuguese",
+     "a European Portuguese accent, from Portugal"),
+    ("es-ES", "Spanish (Spain)", "spanish", "a Castilian Spanish accent, from Spain"),
+    ("es-MX", "Spanish (Latin America)", "spanish", "a Latin American Spanish accent"),
+    ("fr-FR", "French", "french", ""),
+    ("de-DE", "German", "german", ""),
+    ("it-IT", "Italian", "italian", ""),
+    ("ru-RU", "Russian", "russian", ""),
+    ("ja-JP", "Japanese", "japanese", ""),
+    ("ko-KR", "Korean", "korean", ""),
+    ("zh-CN", "Chinese (Mandarin)", "chinese", ""),
 )
+_BY_LOCALE = {row[0].lower(): row for row in LOCALES}
+
+#: The choices in the editor, by tag.
+LANGUAGES = tuple((tag, label) for tag, label, _, _ in LOCALES)
+
+#: Words that already say the region; the accent is not added over them.
+_REGION_WORDS = ("brazil", "brasil", "portugal", "lisbon", "british", "england",
+                 "london", "american", "usa", "spain", "castil", "madrid",
+                 "latin", "mexic", "argentin", "colombia", "accent")
 
 #: The same languages by their two-letter codes (``LANGUAGE_NAMES`` in voice).
 LANGUAGE_CODES = {
@@ -57,6 +81,50 @@ LANGUAGE_CODES = {
     "de": "german", "it": "italian", "ru": "russian", "ja": "japanese",
     "ko": "korean", "zh": "chinese",
 }
+
+
+def qwen_language(tag: str) -> str:
+    """Qwen's own name for the language of ``pt-BR`` (or of ``pt``)."""
+    tag = str(tag or "").strip().lower()
+    row = _BY_LOCALE.get(tag)
+    if row:
+        return row[2]
+    if tag in LANGUAGE_CODES.values():
+        return tag
+    return LANGUAGE_CODES.get(tag.split("-")[0], "auto")
+
+
+def voice_language(meta: dict) -> str:
+    """The language a voice speaks, as kept: ``pt-BR`` when it was chosen,
+    ``pt`` when Whisper heard it, from Qwen's ``portuguese`` for a voice
+    made before there was a choice; ``""`` when unknown."""
+    value = str(meta.get("language") or "").strip()
+    lowered = value.lower()
+    if lowered in _BY_LOCALE:
+        return _BY_LOCALE[lowered][0]
+    for code, name in LANGUAGE_CODES.items():
+        if lowered == name:
+            return code
+    return lowered.split("-")[0] if re.fullmatch(r"[a-z]{2,3}(-\w+)?", lowered) else ""
+
+
+def language_label(tag: str) -> str:
+    """``pt-BR`` -> ``Portuguese (Brazil)``; ``pt`` -> ``Portuguese``."""
+    row = _BY_LOCALE.get(str(tag or "").lower())
+    if row:
+        return row[1]
+    from app.services import voice as voice_service  # voice imports this module
+    return voice_service.language_label(tag) if tag else ""
+
+
+def with_accent(description: str, tag: str) -> str:
+    """The description, with the region's accent said when it is not yet."""
+    row = _BY_LOCALE.get(str(tag or "").lower())
+    accent = row[3] if row else ""
+    text = description.strip()
+    if not accent or any(word in text.lower() for word in _REGION_WORDS):
+        return text
+    return f"{text.rstrip('.')}. Speaks with {accent}."
 
 
 def speaks(code: str) -> bool:
@@ -135,10 +203,30 @@ def list_voices() -> list[dict]:
         except (OSError, ValueError):
             logger.warning(f"qwen3 voice {path.name} has an unreadable voice.json")
             continue
-        meta["name"] = path.name
-        meta["id"] = voice_id(meta)
-        found.append(meta)
+        found.append(_described(meta, path.name))
     return sorted(found, key=lambda m: m["name"].lower())
+
+
+def _described(meta: dict, name: str = "") -> dict:
+    """A voice as the editor shows it: its id, and its language by name."""
+    if name:
+        meta["name"] = name
+    meta["id"] = voice_id(meta)
+    meta["language"] = voice_language(meta)
+    meta["language_label"] = language_label(meta["language"])
+    return meta
+
+
+def language_of(voice_name: str) -> str:
+    """The two-letter language of a voice (``pt``), to group voices by in
+    the lists; ``""`` when it is not known."""
+    if not is_voice(voice_name):
+        return ""
+    wanted = server_voice(voice_name).lower()
+    for meta in list_voices():
+        if meta["name"].lower() == wanted:
+            return meta["language"].split("-")[0]
+    return ""
 
 
 def voice_id(meta: dict) -> str:
@@ -175,6 +263,23 @@ def delete_voice(name: str) -> str:
     shutil.rmtree(folder)
     logger.info(f"deleted the qwen3 voice {folder.name}")
     return folder.name
+
+
+def set_language(name: str, language: str) -> dict:
+    """Say which language a voice speaks (``pt-BR``). Kept in its folder,
+    here like deleting: it needs no model."""
+    tag = _tag(language)
+    if not tag:
+        raise Qwen3Error(f"{language!r} is not one of the languages to choose from")
+    folder = _voice_folder(name)
+    path = folder / "voice.json"
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Qwen3Error(f"the voice {folder.name} could not be read: {exc}") from exc
+    meta["language"] = tag
+    path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    return _described(meta, folder.name)
 
 
 # --------------------------------------------------------------------------
@@ -287,18 +392,27 @@ def _ask(method: str, path: str, timeout: Optional[float] = None, **kwargs):
 
 
 def voice_from_recording(name: str, gender: str, filename: str, data: BinaryIO,
-                         transcript: str = "") -> dict:
+                         transcript: str = "", language: str = "") -> dict:
+    """``language``: what the voice speaks (``pt-BR``); it also tells Whisper
+    what to listen for. Empty: whatever Whisper hears."""
     answer = _ask("POST", "/voices/recording",
                   files={"file": (filename or "recording", data)},
-                  data={"name": name, "gender": gender, "transcript": transcript})
-    meta = answer.json()
-    meta["id"] = voice_id(meta)
-    return meta
+                  data={"name": name, "gender": gender, "transcript": transcript,
+                        "language": _tag(language)})
+    return _described(answer.json())
+
+
+def _tag(language: str) -> str:
+    row = _BY_LOCALE.get(str(language or "").strip().lower())
+    return row[0] if row else ""
 
 
 def design_voice(description: str, text: str, language: str) -> dict:
+    """A try at a voice from words; ``language`` (``pt-BR``) is what it
+    speaks, its region said to Qwen as an accent."""
     return _ask("POST", "/voices/design", json={
-        "description": description, "text": text, "language": language,
+        "description": with_accent(description, language), "text": text,
+        "language": qwen_language(language), "locale": _tag(language),
     }).json()
 
 
@@ -309,5 +423,4 @@ def draft_audio(draft: str) -> bytes:
 def keep_draft(draft: str, name: str, gender: str) -> dict:
     meta = _ask("POST", f"/voices/design/{draft}/keep",
                 json={"name": name, "gender": gender}, timeout=30).json()
-    meta["id"] = voice_id(meta)
-    return meta
+    return _described(meta)

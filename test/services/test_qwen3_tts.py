@@ -97,6 +97,32 @@ def test_a_narration_starts_the_server_and_stops_it_after(tmp_path):
     assert args[0] == "qwen3-tts" and args[4] == "Ana"
 
 
+def test_qwen_is_told_the_language_the_voice_speaks(voices, tmp_path):
+    make_voice(voices, "Minha Voz", "Male", language="pt-BR")
+    make_voice(voices, "Unknown", "Male")
+    with patch.object(qwen3_tts, "ensure_running", return_value=True), \
+            patch.object(qwen3_tts, "release"), \
+            patch.object(voice, "_openai_compatible_tts", return_value="made") as speak:
+        voice.tts("Olá.", "qwen3:Minha Voz-Male", 1.0, str(tmp_path / "a.mp3"))
+        assert speak.call_args.kwargs["extra"] == {"language": "portuguese"}
+        voice.tts("Hello.", "qwen3:Unknown-Male", 1.0, str(tmp_path / "b.mp3"))
+        assert speak.call_args.kwargs["extra"] == {"language": "auto"}
+
+
+def test_the_extra_fields_go_in_the_request(tmp_path):
+    sent = {}
+
+    def post(method, func, url, json=None, **kwargs):
+        sent.update(json)
+        raise RuntimeError("stop here")
+
+    with patch.object(voice, "trace_http_call", side_effect=post):
+        voice._openai_compatible_tts("qwen3-tts", "http://x/v1", "", "qwen3-tts", "Ana",
+                                     "Olá.", 1.0, str(tmp_path / "o.mp3"),
+                                     extra={"language": "portuguese"})
+    assert sent["language"] == "portuguese" and sent["speed"] == 1.0
+
+
 def test_a_preview_keeps_the_server_warm(tmp_path):
     with patch.object(qwen3_tts, "ensure_running", return_value=True), \
             patch.object(qwen3_tts, "release") as stop, \
@@ -143,3 +169,66 @@ def test_the_server_refusal_reaches_the_person():
             patch("requests.request", return_value=Answer()):
         with pytest.raises(qwen3_tts.Qwen3Error, match="already a voice"):
             qwen3_tts.keep_draft("abcdef123456", "Ana", "Female")
+
+
+# --------------------------------------------------------------------------
+# The language a voice speaks
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kept, expected", [
+    ("pt-BR", "pt-BR"), ("pt-br", "pt-BR"),  # chosen
+    ("pt", "pt"),                            # heard by Whisper
+    ("portuguese", "pt"),                    # made before there was a choice
+    ("auto", ""), ("", ""),
+])
+def test_the_language_kept_is_read_as_a_tag(kept, expected):
+    assert qwen3_tts.voice_language({"language": kept}) == expected
+
+
+def test_voices_are_listed_with_their_language_and_grouped_by_it(voices):
+    make_voice(voices, "Ana", language="pt-BR")
+    make_voice(voices, "Bob", "Male", language="english")
+    make_voice(voices, "Cid", "Male")
+    found = {v["name"]: (v["language"], v["language_label"]) for v in qwen3_tts.list_voices()}
+    assert found == {"Ana": ("pt-BR", "Portuguese (Brazil)"), "Bob": ("en", "English"),
+                     "Cid": ("", "")}
+    # The script's language first, the ones not known last.
+    assert voice.by_language(qwen3_tts.voice_names(), prefer="pt-BR") == [
+        ("pt", ["qwen3:Ana-Female"]), ("en", ["qwen3:Bob-Male"]), ("", ["qwen3:Cid-Male"])]
+
+
+def test_the_region_is_said_as_an_accent_unless_the_description_says_it():
+    assert qwen3_tts.with_accent("A calm male narrator.", "pt-BR") == (
+        "A calm male narrator. Speaks with a Brazilian Portuguese accent.")
+    assert qwen3_tts.with_accent("A calm narrator from Brazil", "pt-BR") == (
+        "A calm narrator from Brazil")
+    assert qwen3_tts.with_accent("A calm narrator", "fr-FR") == "A calm narrator"
+
+
+def test_a_described_voice_is_made_in_qwens_language_and_kept_as_the_region():
+    with patch.object(qwen3_tts, "_ask") as ask:
+        ask.return_value.json.return_value = {"draft": "abc", "seconds": 4.0}
+        qwen3_tts.design_voice("A calm narrator", "Olá.", "pt-PT")
+    assert ask.call_args.kwargs["json"] == {
+        "description": "A calm narrator. Speaks with a European Portuguese accent, "
+                       "from Portugal.",
+        "text": "Olá.", "language": "portuguese", "locale": "pt-PT"}
+
+
+def test_a_recording_tells_the_server_its_language():
+    with patch.object(qwen3_tts, "_ask") as ask:
+        ask.return_value.json.return_value = {
+            "name": "Ana", "gender": "Female", "language": "pt-BR"}
+        made = qwen3_tts.voice_from_recording("Ana", "Female", "a.wav", b"x", "", "pt-BR")
+    assert ask.call_args.kwargs["data"]["language"] == "pt-BR"
+    assert (made["id"], made["language_label"]) == ("qwen3:Ana-Female", "Portuguese (Brazil)")
+
+
+def test_the_language_of_a_voice_can_be_changed(voices):
+    make_voice(voices, "Ana", language="pt")
+    changed = qwen3_tts.set_language("qwen3:ana-Female", "pt-BR")
+    assert changed["language"] == "pt-BR"
+    kept = json.loads((voices / "Ana" / "voice.json").read_text(encoding="utf-8"))
+    assert kept["language"] == "pt-BR" and kept["transcript"] == "Hello there."
+    with pytest.raises(qwen3_tts.Qwen3Error, match="not one of the languages"):
+        qwen3_tts.set_language("Ana", "klingon")

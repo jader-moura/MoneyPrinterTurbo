@@ -183,15 +183,17 @@ def _decode(path: Path) -> np.ndarray:
     return audio
 
 
-def _transcribe(audio: np.ndarray) -> tuple[list, str]:
-    """Whisper's segments (start, end, text) and the language it heard. On the
-    processor: the graphics card is kept for Qwen."""
+def _transcribe(audio: np.ndarray, language: str = "") -> tuple[list, str]:
+    """Whisper's segments (start, end, text) and the language it heard (or
+    was told: ``pt`` from ``pt-BR``). On the processor: the graphics card is
+    kept for Qwen."""
     import librosa
     from faster_whisper import WhisperModel
 
     whisper = WhisperModel("small", device="cpu", compute_type="int8")
     at16k = librosa.resample(audio, orig_sr=SAMPLE_RATE, target_sr=16000)
-    segments, info = whisper.transcribe(at16k)
+    hint = (language or "").split("-")[0].lower() or None
+    segments, info = whisper.transcribe(at16k, language=hint)
     return [(s.start, s.end, s.text.strip()) for s in segments], info.language
 
 
@@ -266,14 +268,24 @@ def speech(body: Speech):
     return Response(_encode(wavs[0], sr, body.speed, fmt), media_type=media)
 
 
+def _locale(value: str) -> str:
+    """``pt-BR``, ``pt`` or ``""``: a language tag, nothing else kept."""
+    value = (value or "").strip()
+    return value if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?", value) else ""
+
+
 @app.post("/voices/recording")
 def voice_from_recording(
     file: UploadFile = File(...),
     name: str = Form(...),
     gender: str = Form(""),
     transcript: str = Form(""),
+    language: str = Form(""),
 ):
+    """``language`` is what the voice speaks, as the person chose it (pt-BR);
+    without it, what Whisper hears."""
     name = _check_new_name(name, gender)
+    chosen = _locale(language)
     with tempfile.TemporaryDirectory() as tmp:
         upload = Path(tmp) / ("upload" + Path(file.filename or "").suffix[:8])
         with open(upload, "wb") as out:
@@ -283,9 +295,10 @@ def voice_from_recording(
         raise HTTPException(400, f"the recording is shorter than {REFERENCE_MIN:.0f} "
                                  "seconds; Qwen needs a few seconds of speech")
     transcript = " ".join(transcript.split())
-    language = ""
+    language = chosen
     if not transcript or len(audio) / SAMPLE_RATE > REFERENCE_MAX:
-        segments, language = _transcribe(audio)
+        segments, heard = _transcribe(audio, chosen)
+        language = chosen or heard
         if not segments:
             raise HTTPException(400, "no speech was heard in the recording")
         # Whole sentences up to REFERENCE_MAX: a cut mid-word would teach Qwen
@@ -306,6 +319,8 @@ class Design(BaseModel):
     description: str = Field(min_length=3, max_length=500)
     text: str = Field(min_length=3, max_length=400)
     language: str = "english"
+    # What the voice is kept as speaking (pt-BR); ``language`` is Qwen's.
+    locale: str = ""
 
 
 @app.post("/voices/design")
@@ -331,7 +346,7 @@ def design(body: Design):
     sf.write(DRAFTS / f"{draft}.wav", audio, SAMPLE_RATE)
     (DRAFTS / f"{draft}.json").write_text(json.dumps({
         "description": body.description.strip(), "text": body.text.strip(),
-        "language": language,
+        "language": _locale(body.locale) or language,
     }, ensure_ascii=False), encoding="utf-8")
     return {"draft": draft, "seconds": round(len(audio) / SAMPLE_RATE, 1)}
 

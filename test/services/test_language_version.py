@@ -569,6 +569,23 @@ class TestRecordedWithAQwenVoice:
         # Nothing of the recording is left beside it.
         assert sorted(p.name for p in folder.iterdir()) == ["es.json", "es.mp3"]
 
+    def test_the_video_narrators_speed_is_not_carried_over(self, task_root):
+        # A Kokoro narration at 0.8 made a cloned voice drag in slow motion.
+        task_id = _video(task_root)
+        _translated(task_id)
+        load_raw = language_version.scene_manifest.load_raw
+        with patch.object(language_version.scene_manifest, "load_raw",
+                          side_effect=lambda tid: {**load_raw(tid),
+                                                   "params": {"voice_rate": 0.8}}):
+            _, said = self._narrated(task_id)
+        assert said[0]["rate"] == 1.0
+
+    def test_a_speed_can_be_chosen(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        _, said = self._narrated(task_id, rate=1.1)
+        assert said[0]["rate"] == 1.1
+
     def test_a_script_not_translated_yet_is_translated_first(self, task_root):
         task_id = _video(task_root)
         _, answer = _answering()
@@ -624,7 +641,7 @@ class TestRecordedWithAQwenVoice:
                 patch.object(language_version.voice_service, "get_audio_duration",
                              return_value=18.5):
             started = client.post(f"/api/v1/tasks/{task_id}/languages/es/narrate",
-                                  json={"voice_name": self.VOICE})
+                                  json={"voice_name": self.VOICE, "speed": 1.2})
             assert started.status_code == 200, started.text
             for _ in range(400):
                 job = language_version.job(task_id)
@@ -633,6 +650,7 @@ class TestRecordedWithAQwenVoice:
                 __import__("time").sleep(0.01)
         assert (job["kind"], job["state"], job["error"]) == ("narrate", "done", "")
         assert job["result"] == {"seconds": 18.5, "voice": self.VOICE}
+        assert said[0]["rate"] == 1.2
 
 
 class TestThePage:

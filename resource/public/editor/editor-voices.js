@@ -19,6 +19,35 @@ const voicesWin = {
   mic: null,
 };
 
+/** Something to read aloud for a recording, and something for a described
+    voice to read, in each language a voice can speak (by its first part). */
+const VOICES_TEXTS = {
+  en: ["The old lighthouse stood at the edge of the island for a hundred years. Every night its keeper climbed the stairs, lit the lamp, and watched the ships pass safely by.",
+    "Some stories are never finished. They wait, in old files and quiet towns, for someone to ask the right question."],
+  pt: ["O velho farol ficou na beira da ilha por cem anos. Toda noite, o faroleiro subia as escadas, acendia a lâmpada e via os navios passarem em segurança.",
+    "Algumas histórias nunca terminam. Elas esperam, em arquivos antigos e cidades silenciosas, que alguém faça a pergunta certa."],
+  es: ["El viejo faro se alzó en el borde de la isla durante cien años. Cada noche, su guardián subía las escaleras, encendía la lámpara y veía pasar los barcos a salvo.",
+    "Algunas historias nunca terminan. Esperan, en archivos viejos y pueblos tranquilos, a que alguien haga la pregunta correcta."],
+  fr: ["Le vieux phare s'est dressé au bord de l'île pendant cent ans. Chaque nuit, son gardien montait l'escalier, allumait la lampe et regardait passer les navires en sécurité.",
+    "Certaines histoires ne finissent jamais. Elles attendent, dans de vieux dossiers et des villes tranquilles, que quelqu'un pose la bonne question."],
+  de: ["Der alte Leuchtturm stand hundert Jahre lang am Rand der Insel. Jede Nacht stieg sein Wärter die Treppe hinauf, entzündete die Lampe und sah die Schiffe sicher vorüberziehen.",
+    "Manche Geschichten enden nie. Sie warten, in alten Akten und stillen Städten, darauf, dass jemand die richtige Frage stellt."],
+  it: ["Il vecchio faro rimase sul bordo dell'isola per cento anni. Ogni notte il suo guardiano saliva le scale, accendeva la lampada e guardava le navi passare al sicuro.",
+    "Alcune storie non finiscono mai. Aspettano, in vecchi archivi e paesi silenziosi, che qualcuno faccia la domanda giusta."],
+  ru: ["Старый маяк сто лет стоял на краю острова. Каждую ночь смотритель поднимался по лестнице, зажигал лампу и смотрел, как корабли благополучно проходят мимо.",
+    "Некоторые истории никогда не заканчиваются. Они ждут в старых архивах и тихих городах, пока кто-нибудь не задаст правильный вопрос."],
+  ja: ["古い灯台は百年もの間、島の端に立っていた。毎晩、灯台守は階段を上り、灯りをともし、船が無事に通り過ぎるのを見守った。",
+    "終わらない物語もある。古い記録や静かな町の中で、誰かが正しい問いを投げかけるのを待っているのだ。"],
+  ko: ["오래된 등대는 백 년 동안 섬 끝에 서 있었다. 매일 밤 등대지기는 계단을 올라 등불을 켜고, 배들이 무사히 지나가는 것을 지켜보았다.",
+    "어떤 이야기는 결코 끝나지 않는다. 오래된 기록과 조용한 마을 속에서, 누군가 올바른 질문을 던지기를 기다린다."],
+  zh: ["那座老灯塔在岛的边缘矗立了一百年。每天夜里，守塔人都会爬上楼梯，点亮灯火，看着船只平安驶过。",
+    "有些故事永远不会结束。它们在旧档案和安静的小镇里等待着，等待有人提出正确的问题。"],
+};
+
+function voicesTexts(tag) {
+  return VOICES_TEXTS[String(tag || "").split("-")[0]] || VOICES_TEXTS.en;
+}
+
 /** The longest take: the voice uses at most 15 seconds of it. */
 const VOICES_MIC_MAX_SECONDS = 20;
 
@@ -305,17 +334,44 @@ function closeVoicesWindow() {
   }
 }
 
-function drawVoicesLanguages() {
-  const select = voicesEl("voices-language");
-  const was = select.value;
+function fillVoicesLanguages(select, chosen, unknown) {
   select.innerHTML = "";
+  const tags = voicesWin.languages.map((language) => language.id);
+  if (unknown !== undefined && !tags.includes(chosen)) {
+    // A voice kept as "pt" (heard, not chosen) or not known at all.
+    const option = document.createElement("option");
+    option.value = chosen || "";
+    option.textContent = unknown;
+    select.appendChild(option);
+  }
   for (const language of voicesWin.languages) {
     const option = document.createElement("option");
     option.value = language.id;
     option.textContent = language.label;
     select.appendChild(option);
   }
-  if (was) select.value = was;
+  select.value = chosen || "";
+}
+
+function drawVoicesLanguages() {
+  const select = voicesEl("voices-language");
+  const tags = voicesWin.languages.map((language) => language.id);
+  const kept = select.value || localStorage.getItem("voices-language") || "";
+  fillVoicesLanguages(select, tags.includes(kept) ? kept : (tags[0] || ""));
+  drawVoicesTexts("");
+}
+
+/** The passage to read aloud and the described voice's line follow the
+    language, unless they were written over. */
+function drawVoicesTexts(before) {
+  const [passage, sample] = voicesTexts(voicesEl("voices-language").value);
+  voicesEl("voices-read-aloud").textContent = passage;
+  const box = voicesEl("voices-sample");
+  const old = voicesTexts(before)[1];
+  if (!box.value.trim() || box.value.trim() === old
+      || Object.values(VOICES_TEXTS).some((pair) => pair[1] === box.value.trim())) {
+    box.value = sample;
+  }
 }
 
 function voiceAbout(voice) {
@@ -349,7 +405,14 @@ function drawVoicesList() {
     about.className = "voices-about";
     about.textContent = voiceAbout(voice);
     about.title = `${about.textContent}\nModel sentence: “${voice.transcript || ""}”`;
-    text.append(name, about);
+    const language = document.createElement("select");
+    language.className = "voices-lang";
+    language.title = "The language this voice speaks";
+    fillVoicesLanguages(language, voice.language,
+      voice.language ? `${voice.language_label || voice.language} — choose the region`
+        : "Language not known — choose it");
+    language.addEventListener("change", () => setVoiceLanguage(voice, language.value));
+    text.append(name, about, language);
 
     const original = document.createElement("button");
     original.className = "btn small";
@@ -373,6 +436,17 @@ function drawVoicesList() {
     list.appendChild(row);
   }
   drawVoicesBusy();
+}
+
+function setVoiceLanguage(voice, tag) {
+  if (!tag) return;
+  return voicesRun(`Saving ${voice.name}'s language…`, async () => {
+    const saved = await call("PUT",
+      `/voices/qwen3/${encodeURIComponent(voice.name)}/language`, { language: tag });
+    voicesWin.voices = voicesWin.voices.map((v) => (v.name === voice.name ? saved : v));
+    drawVoicesList();
+    voicesSay(`${voice.name} speaks ${saved.language_label}.`);
+  });
 }
 
 function testVoice(voice) {
@@ -422,7 +496,7 @@ function tryDesign() {
   }
   return voicesRun("Making up the voice… (about a minute)", async () => {
     const draft = await call("POST", "/voices/qwen3/design", {
-      description, text, language: voicesEl("voices-language").value || "english",
+      description, text, language: voicesEl("voices-language").value || "en-US",
     });
     voicesWin.draft = draft.draft;
     const player = voicesEl("voices-draft");
@@ -473,6 +547,7 @@ function makeVoice() {
     body.append("name", name);
     body.append("gender", gender);
     body.append("transcript", voicesEl("voices-transcript").value.trim());
+    body.append("language", voicesEl("voices-language").value || "");
     const headers = {};
     const key = apiKey();
     if (key) headers["x-api-key"] = key;
@@ -507,6 +582,13 @@ function setupVoicesWindow() {
   voicesEl("voices-close").addEventListener("click", closeVoicesWindow);
   voicesEl("voices-try").addEventListener("click", tryDesign);
   voicesEl("voices-make").addEventListener("click", makeVoice);
+  const language = voicesEl("voices-language");
+  language.addEventListener("focus", () => { language.dataset.before = language.value; });
+  language.addEventListener("change", () => {
+    localStorage.setItem("voices-language", language.value);
+    drawVoicesTexts(language.dataset.before || "");
+    language.dataset.before = language.value;
+  });
   voicesEl("voices-record").addEventListener("click",
     () => (voicesWin.mic ? stopRecording() : startRecording()));
   // A chosen file replaces the take, and the other way round.

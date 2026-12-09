@@ -16,7 +16,7 @@ import time
 import unicodedata
 import wave
 from datetime import timedelta
-from typing import Union
+from typing import Optional, Union
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape, unescape
 
@@ -426,6 +426,9 @@ def language_of(voice_name: str) -> str:
     name = str(voice_name or "").strip()
     if not name:
         return ""
+    if is_qwen3_voice(name):
+        # Qwen3-TTS voices are made here, with the language they speak kept.
+        return qwen3_server.language_of(name)
     if ":" in name:
         return ""
     head = name.split("-", 1)[0].lower()
@@ -831,6 +834,9 @@ def _single_tts(
         return _openai_compatible_tts(
             "qwen3-tts", qwen3_server.base_url(), "", "qwen3-tts", qwen_voice,
             text, voice_rate, voice_file, timeout=qwen3_server.request_timeout(),
+            # Told the language, Qwen does not have to guess it from the text.
+            extra={"language": qwen3_server.qwen_language(
+                qwen3_server.language_of(voice_name))},
         )
     elif is_fish_audio_voice(voice_name):
         parts = voice_name.split(":")
@@ -2923,9 +2929,11 @@ def _openai_compatible_tts(
     voice_rate: float,
     voice_file: str,
     timeout: float = 120,
+    extra: Optional[dict] = None,
 ) -> Union[SubMaker, None]:
     """Shared transport for self-hosted, OpenAI-compatible ``/audio/speech``
-    servers (Chatterbox, ...).
+    servers (Chatterbox, ...). ``extra``: more fields a server understands
+    (Qwen3-TTS's ``language``).
 
     Writes the returned audio to ``voice_file`` and builds the full-text
     SubMaker: these servers return no word-level timestamps, so set
@@ -2943,6 +2951,7 @@ def _openai_compatible_tts(
         # OpenAI speech API accepts speed 0.25-4.0; MoneyPrinterTurbo's rate is a
         # 1.0-centred multiplier, so it maps directly (clamped to the valid range).
         "speed": max(0.25, min(4.0, float(voice_rate or 1.0))),
+        **(extra or {}),
     }
     # OpenAI speech 协议没有音量字段；最终混音阶段应用 voice_volume。
     # speed 仅调节语速，不能作为音量参数使用。

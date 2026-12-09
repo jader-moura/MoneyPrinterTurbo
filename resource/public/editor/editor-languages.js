@@ -385,6 +385,12 @@ function drawLanguageNarration() {
   langEl("lang-narrate").disabled = busy || !speaks || !select.value;
   langEl("lang-voice-listen").disabled = busy || !speaks || !select.value;
   select.disabled = busy || !voices.length;
+  langEl("lang-voice-speed").disabled = busy;
+}
+
+/** The pace to record at: 1 is the voice's own. */
+function langSpeed() {
+  return Number(langEl("lang-voice-speed").value) || 1;
 }
 
 function langNarration() {
@@ -407,13 +413,18 @@ async function loadLanguageVoices() {
     || (lang.draft && lang.draft.audio && lang.draft.audio.voice)
     || localStorage.getItem("lang-voice") || "";
   select.innerHTML = "";
-  for (const voice of lang.voices) {
+  // The voices that speak the language being made come first.
+  const speaksIt = (voice) => (voice.language || "").split("-")[0] === lang.code;
+  const voices = [...lang.voices].sort((a, b) => speaksIt(b) - speaksIt(a));
+  for (const voice of voices) {
     const option = document.createElement("option");
     option.value = voice.id;
-    option.textContent = voice.gender ? `${voice.name} (${voice.gender})` : voice.name;
+    option.textContent = voice.name + ` (${[voice.language_label, voice.gender]
+      .filter(Boolean).join(", ")})`.replace(" ()", "");
     select.appendChild(option);
   }
   if (lang.voices.some((voice) => voice.id === wanted)) select.value = wanted;
+  else if (voices.length && speaksIt(voices[0])) select.value = voices[0].id;
   drawLanguageNarration();
 }
 
@@ -440,7 +451,7 @@ async function listenLanguageVoice() {
     : "The script is not translated yet: reading a test line in English.");
   try {
     await voicesPlay("POST", "/new-video/voice-preview", {
-      voice_name: voiceName, voice_rate: 1, voice_volume: 1,
+      voice_name: voiceName, voice_rate: langSpeed(), voice_volume: 1,
       text: text || "This is how this voice sounds, reading a line of narration.",
     });
     langSay("");
@@ -600,7 +611,12 @@ langEl("lang-voice-manage").addEventListener("click", () => openVoicesWindow());
 langEl("lang-narrate").addEventListener("click", () => {
   const voiceName = langEl("lang-voice").value;
   if (!voiceName) return;
-  startLanguageJob("/narrate", { voice_name: voiceName }, "Starting…");
+  startLanguageJob("/narrate", { voice_name: voiceName, speed: langSpeed() }, "Starting…");
+});
+langEl("lang-voice-speed").value = localStorage.getItem("lang-voice-speed") || "1";
+if (!langEl("lang-voice-speed").value) langEl("lang-voice-speed").value = "1";
+langEl("lang-voice-speed").addEventListener("change", (event) => {
+  localStorage.setItem("lang-voice-speed", event.target.value);
 });
 langEl("lang-audio").addEventListener("change", async (event) => {
   const file = event.target.files && event.target.files[0];

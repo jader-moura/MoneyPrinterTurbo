@@ -410,6 +410,13 @@
     <div id="lang-voice-box" class="lang-voice" hidden>
       <div class="row">
         <label class="mini">Narrator <select id="lang-voice"></select></label>
+        <label class="mini" title="Normal is the pace of the recording the voice was made from.">Speed
+          <select id="lang-voice-speed">
+            <option value="0.9">Slower</option>
+            <option value="1" selected>Normal</option>
+            <option value="1.1">A little faster</option>
+            <option value="1.2">Faster</option>
+          </select></label>
         <button id="lang-voice-listen" class="btn small" type="button"
           title="Hear this voice read the start of the translated script.">Listen</button>
         <button id="lang-voice-manage" class="btn small" type="button"
@@ -770,6 +777,12 @@
       </section>
       <section class="voices-col">
         <h3 class="new-step">New voice</h3>
+        <div class="field">
+          <label for="voices-language">Language it speaks <span class="soft">— a
+            recording's region is the speaker's own accent; a description gets
+            the accent written into it</span></label>
+          <select id="voices-language"></select>
+        </div>
         <div class="tabs" id="voices-tabs">
           <button data-tab="recording" class="on">From a recording</button>
           <button data-tab="design">From a description</button>
@@ -816,7 +829,6 @@
             <textarea id="voices-sample" maxlength="400">Some stories are never finished. They wait, in old files and quiet towns, for someone to ask the right question.</textarea>
           </div>
           <div class="voices-row">
-            <label class="mini">Language <select id="voices-language"></select></label>
             <span class="spacer"></span>
             <button id="voices-try" class="btn small">Hear it</button>
           </div>
