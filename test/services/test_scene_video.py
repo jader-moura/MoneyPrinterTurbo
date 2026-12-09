@@ -609,3 +609,71 @@ def test_a_clip_longer_than_its_scene_can_be_sped_up_to_fit_but_only_when_asked(
     scene_manifest.save_scenes(studio.task_id, scenes)
     most = scene_video.fit_own_clip(studio.task_id, 0)
     assert most["fit"]["factor"] == 0.5 and most["fit"]["cut"] > 0
+
+
+def _held_clip(studio, monkeypatch, *, seconds, footage=4.0):
+    """Scene 0 a drawn clip of `footage` seconds, on screen for `seconds`."""
+    scenes = scenes_of(studio.task_id)
+    scenes[0]["video"] = {"mode": "image", "file": os.path.basename(scenes[0]["material"])}
+    scenes[0]["duration"] = seconds
+    scenes[0]["cast"] = ["dave-character"]
+    scene_manifest.save_scenes(studio.task_id, scenes)
+    clip = scenes[0]["material"]
+    real = scene_video.timeline.probe_duration
+    monkeypatch.setattr(
+        scene_video.timeline, "probe_duration",
+        lambda path: footage if os.path.basename(path) == os.path.basename(clip) else real(path))
+    return scenes[0]
+
+
+def test_a_clip_the_narration_outlasts_gets_an_empty_scene_with_the_same_people(
+        studio, monkeypatch):
+    held = _held_clip(studio, monkeypatch, seconds=9.0)
+    asked = []
+
+    def suggest(task_id, index, *, direction="", current="", fresh=False):
+        asked.append((index, direction, current))
+        return "The same mechanic, now standing beside his truck."
+
+    monkeypatch.setattr(scene_editor, "suggest_image_prompt", suggest)
+    before = sum(scene["duration"] for scene in scenes_of(studio.task_id))
+
+    result = scene_video.scenes_for_held_clips(studio.task_id)
+
+    first, added, second = scenes_of(studio.task_id)
+    assert first["video"]
+    assert first["duration"] == 4.0 and first["material"] == held["material"]
+    assert added["material"] == "" and added["duration"] == 5.0
+    assert scene_manifest.pending_scenes([added]) == [added]
+    assert added["cast"] == ["dave-character"]
+    assert added["keyword"] == "The same mechanic, now standing beside his truck."
+    # Rewritten from the prompt of the clip it follows, keeping its people.
+    assert asked == [(1, scene_video._CONTINUES, held["keyword"])]
+    # Nothing moves in time: the narration, subtitles and direction still fit.
+    assert sum(scene["duration"] for scene in scenes_of(studio.task_id)) == before
+    assert [one["seconds"] for one in result["added"]] == [5.0]
+    assert "video" not in second and second["duration"] == 4.0
+
+
+def test_a_short_hold_and_a_still_picture_are_left_as_they_are(studio, monkeypatch):
+    _held_clip(studio, monkeypatch, seconds=4.0 + scene_video.LONGEST_HOLD - 0.1)
+    scenes = scenes_of(studio.task_id)
+    scenes[1]["duration"] = 30.0  # a picture is drawn again at any length
+    scene_manifest.save_scenes(studio.task_id, scenes)
+
+    assert scene_video.scenes_for_held_clips(studio.task_id)["added"] == []
+    assert len(scenes_of(studio.task_id)) == 2
+
+
+def test_when_no_prompt_can_be_written_the_new_scene_keeps_the_one_it_follows(
+        studio, monkeypatch):
+    held = _held_clip(studio, monkeypatch, seconds=8.0)
+
+    def fail(*args, **kwargs):
+        raise scene_manifest.SceneError("the language model is not running")
+
+    monkeypatch.setattr(scene_editor, "suggest_image_prompt", fail)
+    result = scene_video.scenes_for_held_clips(studio.task_id)
+
+    assert scenes_of(studio.task_id)[1]["keyword"] == held["keyword"]
+    assert "not running" in result["notes"][0]

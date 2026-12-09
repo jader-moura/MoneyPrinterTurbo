@@ -57,7 +57,9 @@ import requests
 from loguru import logger
 
 from app.config import config
-from app.services import llm, material, scene_editor, scene_manifest, timeline
+from app.services import (
+    edit_history, llm, material, scene_editor, scene_manifest, timeline,
+)
 from app.services.scene_manifest import SceneError
 from app.utils import utils
 
@@ -489,6 +491,124 @@ def mark(task_id: str, index: Any, mode: str) -> dict:
             scene.pop("animate", None)
         scene_manifest.save_scenes(task_id, scenes)
         return scene
+
+
+#: Narration running this much past the end of a video clip gets a scene of
+#: its own. Less stays on the clip's last frame, which reads as a held shot.
+LONGEST_HOLD = 1.5
+
+#: What the prompt of a scene added after a clip is asked to keep.
+_CONTINUES = (
+    "This picture continues the one before it. Keep every person exactly as "
+    "the current prompt describes them (age, build, hair, face, clothes), and "
+    "the same place and time. Change only the moment, the action and the "
+    "angle, to show what this line says."
+)
+
+
+def _footage_seconds(task_id: str, scene: dict, speed: float) -> float:
+    """How long the clip itself plays in the video, before its last frame holds."""
+    timing = scene_manifest.scene_timing(scene)
+    path = scene_manifest.resolve_material(task_id, scene.get("material"))
+    left = timeline.probe_duration(path) - timing["trim_start"]
+    return max(0.0, left / max(speed, 1e-6))
+
+
+def scenes_for_held_clips(
+    task_id: str, *, longest_hold: float = LONGEST_HOLD,
+    write_prompts: bool = True, progress=None,
+) -> dict:
+    """An empty scene after each video clip the narration outlasts.
+
+    A video in another language is read at another pace, so a scene can last
+    longer than the clip drawn for it, and the clip then stops on its last
+    frame. Each clip held for at least ``longest_hold`` seconds ends where its
+    footage ends, and a new scene, with nothing drawn yet, takes the rest of
+    that time: the narration, subtitles and direction keep every moment they
+    had. The new scene starts from the prompt of the clip it follows, so it
+    shows the same people, and is then rewritten for the words said over it
+    (``write_prompts``). Drawing it, and making it a clip, is left to the
+    user, as for any scene still to draw.
+
+    Returns {"added": [{"id", "after", "seconds", "prompt"}], "notes"}.
+    """
+    scene_editor._require_idle(task_id)
+    refuse_for_task(task_id)
+    speed = float(getattr(scene_editor.load_params(task_id), "video_clip_speed", 1.0) or 1.0)
+    added: list[dict] = []
+    with scene_editor._editing(task_id):
+        scenes = scene_editor._scenes_or_fail(task_id)
+        result: list[dict] = []
+        for scene in scenes:
+            result.append(scene)
+            if not isinstance(scene.get("video"), dict):
+                continue
+            if not str(scene.get("material") or "").strip():
+                continue
+            duration = scene_manifest.scene_timing(scene)["duration"]
+            if duration is None:
+                continue
+            try:
+                footage = _footage_seconds(task_id, scene, speed)
+            except SceneError:
+                continue
+            extra = float(duration) - footage
+            if footage <= 0 or extra < longest_hold:
+                continue
+            scene["duration"] = round(footage, 3)
+            new = {
+                "index": 0,
+                "id": scene_manifest.new_scene_id(),
+                "keyword": str(scene.get("keyword") or ""),
+                "narration": "",
+                "material": "",
+                "kind": "",
+                "source": str(scene.get("source") or ""),
+                "clip_duration": scene.get("clip_duration"),
+                "locked": False,
+                "duration": round(extra, 3),
+            }
+            for kept in ("cast", "image_style", "image_model"):
+                if scene.get(kept):
+                    new[kept] = scene[kept]
+            # A clip of the user's own played after this scene now comes after
+            # the new one, where the cut it was placed at now is.
+            clip = scene.get("media")
+            if isinstance(clip, dict) and clip.get("at") == "after":
+                new["media"] = scene.pop("media")
+            result.append(new)
+            added.append({
+                "id": new["id"],
+                "after": scene_manifest.scene_id(scene),
+                "seconds": new["duration"],
+                "prompt": new["keyword"],
+            })
+        if added:
+            with edit_history.labelled("Add scenes for the longer narration"):
+                scene_manifest.save_scenes(task_id, result)
+    logger.info(f"{task_id}: {len(added)} scene(s) added after held clips")
+
+    notes: list[str] = []
+    if write_prompts:
+        for number, one in enumerate(added, 1):
+            if progress:
+                progress(number - 1, len(added))
+            scenes = scene_manifest.load(task_id)["scenes"]
+            try:
+                position = scene_editor._locate_scene(scenes, 0, one["id"])
+                prompt = scene_editor.suggest_image_prompt(
+                    task_id, position, direction=_CONTINUES, current=one["prompt"])
+            except SceneError as exc:
+                notes.append(f"scene {one['id']}: kept the prompt it follows ({exc})")
+                continue
+            prompt = str(prompt or "").strip()
+            if not prompt:
+                continue
+            scene_editor.update_scene(task_id, position, keyword=prompt)
+            one["prompt"] = prompt
+        if progress:
+            progress(len(added), len(added))
+    return {"added": added, "notes": notes}
 
 
 def pictures(task_id: str) -> dict:

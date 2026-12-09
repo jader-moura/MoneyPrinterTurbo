@@ -886,6 +886,31 @@ def _moved_plan(
     return moved
 
 
+def _scenes_for_held_clips(new_id: str, report: Report, notes: List[str]) -> None:
+    """Where the new narration outlasts a video clip, an empty scene for the
+    rest of it, with the same people (``scene_video.scenes_for_held_clips``).
+    A failure here leaves the version as it is, with clips that hold."""
+    from app.services import scene_video
+
+    def step(done: int, total: int) -> None:
+        report("Adding scenes where the narration outlasts a clip",
+               0.98 + 0.02 * done / max(total, 1))
+
+    try:
+        added = scene_video.scenes_for_held_clips(new_id, progress=step)
+    except Exception as exc:
+        logger.warning(f"no scenes added after the held clips of {new_id}: {exc}")
+        notes.append(f"Some clips stop on their last frame; no scenes were added "
+                     f"after them ({exc}).")
+        return
+    if added["added"]:
+        notes.append(
+            f"{len(added['added'])} empty scene(s) were added where the narration "
+            "runs past a video clip, with the same people in their prompts; draw "
+            "them, then make them video clips.")
+    notes.extend(added["notes"])
+
+
 def make(task_id: str, language: Any, report: Optional[Report] = None) -> dict:
     """Make the video in ``language`` from its translation and its uploaded
     recording. Returns ``{"task_id", "notes"}``: the new video, and what
@@ -1107,6 +1132,7 @@ def make(task_id: str, language: Any, report: Optional[Report] = None) -> dict:
         raise
 
     _recompose_thumbnail(new_id, notes)
+    _scenes_for_held_clips(new_id, report, notes)
     with scene_editor._editing(task_id):
         kept = _draft(task_id, language)
         kept["version"] = new_id
