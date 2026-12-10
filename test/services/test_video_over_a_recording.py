@@ -251,6 +251,86 @@ class TestTheVideoIsTimedAgainstItsRecording:
         listen.assert_not_called()
 
 
+class TestAVoiceThatGivesNoTimes:
+    """Qwen3-TTS and the other voices that return only audio: each line's time
+    was spread by its length, so a short line after a pause was placed where
+    the next one is said ("de joelhos" played "três vezes por dia")."""
+
+    SCRIPT = "Ele tinha sido pego orando, de joelhos, três vezes por dia."
+
+    @pytest.fixture
+    def made(self, tmp_path):
+        from app.services import voice
+        params = SimpleNamespace(
+            subtitle_enabled=True, subtitle_display_mode="sentence",
+            custom_audio_file="",
+        )
+        guessed = voice.populate_legacy_submaker_with_full_text(
+            voice.SubMaker(), self.SCRIPT, 4.0)
+        with patch.object(tm.utils, "task_dir", return_value=str(tmp_path)), \
+                patch.dict(config.app, {"subtitle_provider": "edge"}):
+            yield params, guessed
+
+    def heard(self):
+        return list((
+                (0.0, 0.3, "Ele"), (0.3, 0.5, "tinha"), (0.5, 0.8, "sido"),
+                (0.8, 1.0, "pego"), (1.0, 1.4, "orando"),
+                (2.4, 2.6, "de"), (2.6, 3.0, "joelhos"),
+                (3.1, 3.3, "três"), (3.3, 3.6, "vezes"), (3.6, 3.7, "por"),
+                (3.7, 4.0, "dia"),
+        ))
+
+    def test_the_guess_is_marked_as_one(self, made):
+        from app.services import voice
+        _, guessed = made
+        assert voice.times_estimated(guessed)
+        assert not voice.times_estimated(voice.SubMaker())
+        assert not voice.times_estimated(None)
+
+    def test_the_lines_are_timed_by_listening(self, made):
+        params, guessed = made
+        with patch.object(tm.subtitle, "model_at_hand", return_value=True), \
+                patch.object(recording, "listen", return_value=self.heard()), \
+                patch("app.services.voice.get_audio_duration", return_value=4.0):
+            got = tm.generate_subtitle("t", params, self.SCRIPT, guessed, "a.mp3")
+        cues = file_to_subtitles(got)
+        assert [text for _, _, text in cues] == [
+            "Ele tinha sido pego orando", "de joelhos", "três vezes por dia"]
+        start = cues[1][1].split(" --> ")[0]
+        assert start == "00:00:02,400"
+
+    def test_without_the_speech_model_the_guess_stays(self, made):
+        params, guessed = made
+        with patch.object(tm.subtitle, "model_at_hand", return_value=False), \
+                patch.object(recording, "listen") as listen:
+            got = tm.generate_subtitle("t", params, self.SCRIPT, guessed, "a.mp3")
+        listen.assert_not_called()
+        assert [text for _, _, text in file_to_subtitles(got)] == [
+            "Ele tinha sido pego orando", "de joelhos", "três vezes por dia"]
+
+    def test_a_voice_that_gives_its_times_is_not_listened_to(self, made):
+        from app.services import voice
+        params, guessed = made
+        delattr(guessed, voice.ESTIMATED)
+        with patch.object(tm.subtitle, "model_at_hand", return_value=True), \
+                patch.object(recording, "listen") as listen:
+            tm.generate_subtitle("t", params, self.SCRIPT, guessed, "a.mp3")
+        listen.assert_not_called()
+
+    def test_word_by_word_captions_are_left_alone(self, made):
+        params, guessed = made
+        params.subtitle_display_mode = "word_by_word"
+        with patch.object(tm.subtitle, "model_at_hand", return_value=True), \
+                patch.object(recording, "listen") as listen:
+            tm.generate_subtitle("t", params, self.SCRIPT, guessed, "a.mp3")
+        listen.assert_not_called()
+
+    def test_a_narration_with_pauses_keeps_the_mark(self):
+        from app.services import voice
+        assert "setattr(combined_submaker, ESTIMATED, True)" in Path(
+            voice.__file__).read_text(encoding="utf-8")
+
+
 class TestInTheNewVideoForm:
     @pytest.fixture
     def staging(self, tmp_path):

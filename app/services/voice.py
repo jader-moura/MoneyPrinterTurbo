@@ -1285,6 +1285,8 @@ def _tts_with_pauses(
                 # 2. 迁移 legacy subs/offset
                 if hasattr(chunk_submaker, "subs") and chunk_submaker.subs:
                     combined_submaker.subs.extend(chunk_submaker.subs)
+                if getattr(chunk_submaker, ESTIMATED, False):
+                    setattr(combined_submaker, ESTIMATED, True)
                 if hasattr(chunk_submaker, "offset") and chunk_submaker.offset:
                     offset_100ns = int(current_offset_seconds * 10000000)
                     for start_ns, end_ns in chunk_submaker.offset:
@@ -1463,6 +1465,15 @@ def ensure_file_path_exists(file_path: str) -> None:
         os.makedirs(dir_path, exist_ok=True)
 
 
+# Set on a SubMaker whose times were spread by sentence length rather than
+# returned by the voice service.
+ESTIMATED = "times_estimated"
+
+
+def times_estimated(sub_maker) -> bool:
+    return bool(sub_maker is not None and getattr(sub_maker, ESTIMATED, False))
+
+
 def ensure_legacy_submaker_fields(sub_maker: SubMaker) -> SubMaker:
     """
     为项目里仍然沿用旧字幕结构的调用方补齐兼容字段。
@@ -1501,6 +1512,10 @@ def populate_legacy_submaker_with_full_text(
         已填充兼容字幕数据的 SubMaker 对象
     """
     sub_maker = ensure_legacy_submaker_fields(sub_maker)
+    # These times are a guess from the length of each sentence, not when it
+    # is said: pauses and pace move every line after them. The subtitles are
+    # timed by listening instead when that can be done (``task``).
+    setattr(sub_maker, ESTIMATED, True)
 
     # 清空旧值，避免调用方重复复用对象时出现脏数据叠加。
     sub_maker.subs = []

@@ -1046,6 +1046,20 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
         # script is timed by listening to it. Without this the pictures of a
         # video made over a recording are spread evenly, whatever is said.
         return final_subtitle_path
+    if (
+        voice.times_estimated(sub_maker)
+        and subtitle_provider != "whisper"
+        and getattr(params, "subtitle_display_mode", "sentence") != "word_by_word"
+        and _time_script_against_recording(
+            task_id, video_script, audio_file, final_subtitle_path)
+    ):
+        # The voice service gave no times, only the audio, so each line's
+        # time was a guess from its length, and the guess drifts: a line
+        # selected on the timeline played the next one. Listened to instead,
+        # with the speech model only if it is already here.
+        logger.info("the voice gave no line times, so they were taken by "
+                    "listening to the narration")
+        return final_subtitle_path
     if timing_only:
         if sub_maker is None:
             logger.info(
