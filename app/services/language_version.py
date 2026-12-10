@@ -79,6 +79,8 @@ from app.utils.subtitle_writer import write_subtitle_file
 FOLDER = "languages"
 #: What the manifest of a video made here says about where it came from.
 KEY = "language_version"
+#: The voice (and speed) that recorded a version's narration here, when one did.
+RECORDED_WITH = "recorded_with"
 #: Under this share of the translated script's words heard in the recording,
 #: it is not a recording of that script, and nothing can be timed to it.
 HEARD_TOO_LITTLE = 0.35
@@ -533,8 +535,9 @@ def keep_audio(task_id: str, language: Any, token: Any, name: Any = "") -> dict:
 
 
 def _keep_recording(task_id: str, language: str, path: str, name: str,
-                    seconds: float, voice: str = "") -> None:
-    """``path`` copied in as this language's narration, over the one before."""
+                    seconds: float, voice: str = "", rate: float = 1.0) -> None:
+    """``path`` copied in as this language's narration, over the one before.
+    ``voice`` and ``rate``: what recorded it, when it was recorded here."""
     with scene_editor._editing(task_id):
         kept = _draft(task_id, language)
         old = _audio_of(task_id, kept)
@@ -551,7 +554,28 @@ def _keep_recording(task_id: str, language: str, path: str, name: str,
         }
         if voice:
             kept["audio"]["voice"] = voice
+            kept["audio"]["rate"] = round(float(rate or 1.0), 3)
         _write_json(_draft_file(task_id, language), kept)
+
+
+def recorded_with(payload: dict) -> Optional[dict]:
+    """The voice that recorded this video's narration here, a language
+    version: ``{"voice", "rate"}``, or ``None`` when it was a file of the
+    user's own. A version made before this was kept is looked up in the
+    translation it was made from."""
+    said = payload.get(RECORDED_WITH)
+    if isinstance(said, dict) and said.get("voice"):
+        return {"voice": str(said["voice"]), "rate": float(said.get("rate") or 1.0)}
+    made = payload.get(KEY)
+    if not isinstance(made, dict) or not made.get("of") or not made.get("language"):
+        return None
+    try:
+        audio = _draft(str(made["of"]), _language(made["language"])).get("audio") or {}
+    except Exception:  # noqa: BLE001 - the source may be gone: no voice then
+        return None
+    if not audio.get("voice"):
+        return None
+    return {"voice": str(audio["voice"]), "rate": float(audio.get("rate") or 1.0)}
 
 
 #: Roughly how long the narrators take, per second of speech said: Qwen3-TTS
@@ -639,7 +663,7 @@ def narrate(task_id: str, language: Any, voice_name: Any, *,
             raise LanguageError(f"{label} did not return any sound")
         report("Keeping the recording", 0.98)
         _keep_recording(task_id, language, path, f"Recorded with {label}", seconds,
-                        voice=voice_name)
+                        voice=voice_name, rate=rate)
     finally:
         done.set()
         try:
@@ -1250,6 +1274,15 @@ def make(task_id: str, language: Any, report: Optional[Report] = None) -> dict:
             video_script=script, video_language=_locale(language),
             subtitle_enabled=bool(shown),
             custom_audio_file=final_audio)
+        # Recorded here by a voice: that voice is this video's narrator, so a
+        # line of it can be recorded again (and the old one's speed, 0.8 for
+        # a Kokoro voice, is not carried to it).
+        spoken_by = (kept.get("audio") or {}).get("voice") or ""
+        if spoken_by:
+            new_params.update(voice_name=spoken_by,
+                              voice_rate=float((kept["audio"].get("rate")) or 1.0))
+            new_payload[RECORDED_WITH] = {"voice": spoken_by,
+                                          "rate": new_params["voice_rate"]}
         publish = new_payload.get("publish")
         if isinstance(publish, dict):
             for field in ("title", "description"):

@@ -1289,6 +1289,7 @@ body {
   color: #fff;
 }
 .line-text { margin: 0 0 6px; font-size: 13px; line-height: 1.45; }
+.line-words { width: 100%; font-family: inherit; font-size: 13px; line-height: 1.45; resize: vertical; margin: 6px 0 4px; }
 
 /* 配乐条。和旁白块一个形状，换个颜色：它是另一回事，而且从头铺到尾。
    点一下打开音乐面板——用户看见它第一件想做的事就是换一首。 */

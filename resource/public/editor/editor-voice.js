@@ -158,7 +158,10 @@ async function hearNarrator(button, text) {
       headers,
       body: JSON.stringify({
         voice_name: narratorPick.voice,
-        voice_rate: (narratorPick.info && narratorPick.info.rate) || 1,
+        // A cloned voice speaks at its own pace; the video's speed is its
+        // own narrator's (0.8 for a Kokoro voice would make it drag).
+        voice_rate: narratorPick.voice.startsWith("qwen3:") ? 1
+          : (narratorPick.info && narratorPick.info.rate) || 1,
         voice_volume: 1,
         // The line itself: what is heard is this voice saying these words.
         text: String(text || "").slice(0, 240),
@@ -208,23 +211,20 @@ function narratorLabel(voice) {
   return voice;
 }
 
-/** The part of a panel where the narrator is chosen and the lines sent.
-    `lines` are the line numbers; `sample` is words to read as a sample. */
-function drawNarratorGroup(lines, sample) {
-  const many = lines.length > 1;
-  const box = inspectorGroup(many ? "Record them again" : "Another narrator");
-  const redraw = () => { if (box.isConnected) drawInspector(); };
-  loadNarrator(redraw);
+/** The panel is drawn again once the voices are read, if it still shows a
+    narrator: the panel is often redrawn while they are read, and the one
+    that asked for them is gone by then. */
+function redrawNarrator() {
+  if (ui.inspBody.querySelector(".narrator-fields")) drawInspector();
+}
 
-  const note = document.createElement("p");
-  note.className = "hint";
-  note.textContent = many
-    ? `These ${lines.length} lines are recorded again, with the same words, one at `
-      + "a time. Choose who says them."
-    : "Another voice says this line, with the same words. The video's own "
-      + "voice is not changed, so the rest of the narration stays with it.";
-  box.appendChild(note);
-
+/** The voice service and narrator lists, into `box`. The first narrator is
+    the video's own voice. */
+function drawNarratorFields(box) {
+  loadNarrator(redrawNarrator);
+  const fields = document.createElement("div");
+  fields.className = "narrator-fields";
+  box.appendChild(fields);
   const info = narratorPick.info;
   const field = (label, options, value, changed) => {
     const wrap = document.createElement("div");
@@ -236,7 +236,7 @@ function drawNarratorGroup(lines, sample) {
     select.value = value;
     select.addEventListener("change", () => changed(select.value));
     wrap.append(caption, select);
-    box.appendChild(wrap);
+    fields.appendChild(wrap);
     return select;
   };
   const option = (value, text) => {
@@ -254,14 +254,11 @@ function drawNarratorGroup(lines, sample) {
         narratorPick.groups = [];
         drawInspector();
         await loadNarratorVoices();
-        redraw();
+        redrawNarrator();
       });
     const voices = [];
-    // With several lines the video's own voice is a choice; with one, the
-    // "Record it again" part above already is that.
-    voices.push(option("", many
-      ? `This video's voice${info.voice ? ` (${narratorLabel(info.voice)})` : ""}`
-      : "Choose a voice…"));
+    voices.push(option("",
+      `This video's voice${info.voice ? ` (${narratorLabel(info.voice)})` : ""}`));
     for (const group of narratorPick.groups) {
       const heading = document.createElement("optgroup");
       heading.label = group.label || "";
@@ -278,15 +275,29 @@ function drawNarratorGroup(lines, sample) {
       const wait = document.createElement("p");
       wait.className = "hint";
       wait.textContent = "Reading the voices…";
-      box.appendChild(wait);
+      fields.appendChild(wait);
     }
     for (const said of narratorPick.notes) {
       const problem = document.createElement("p");
       problem.className = "hint warn";
       problem.textContent = said;
-      box.appendChild(problem);
+      fields.appendChild(problem);
     }
   }
+}
+
+/** Several narration lines recorded again, by the video's voice or another.
+    `lines` are the line numbers; `sample` is words to read as a sample. One
+    line has its own part of the line's panel (editor.js). */
+function drawNarratorGroup(lines, sample) {
+  const box = inspectorGroup("Record them again");
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.textContent = `These ${lines.length} lines are recorded again, with the same `
+    + "words, one at a time. Choose who says them. Another voice is used for "
+    + "these lines only: the video's own voice is not changed.";
+  box.appendChild(note);
+  drawNarratorFields(box);
 
   const refusal = retakeRefusal();
   const row = document.createElement("div");
@@ -294,12 +305,9 @@ function drawNarratorGroup(lines, sample) {
   const hear = button("Hear this voice", "small", () => hearNarrator(hear, sample));
   hear.disabled = !narratorPick.voice;
   hear.title = "Reads the line in the chosen voice, without recording anything.";
-  const record = button(
-    many ? `Record these ${lines.length} lines` : "Record this line with it", "small",
+  const record = button(`Record these ${lines.length} lines`, "small",
     () => retakeLines(lines, narratorPick.voice));
-  // One line needs another voice chosen: with its own voice it is the
-  // button above. Several can be recorded with either.
-  record.disabled = !!refusal || !!state.busy || (!many && !narratorPick.voice);
+  record.disabled = !!refusal || !!state.busy;
   row.append(hear, record);
   box.appendChild(row);
   if (refusal) {

@@ -109,6 +109,7 @@ class _Job:
         "caption",
         "added",
         "voice",
+        "text",
     )
 
     def __init__(
@@ -178,6 +179,8 @@ class _Job:
         self.added: Optional[float] = None
         # Another narrator than the video's own, for this line; "" is its own.
         self.voice = ""
+        # New words for the line; "" keeps the ones it has.
+        self.text = ""
         if photo is not None:
             self.from_photo = True
             self.reference = photo.payload()
@@ -390,9 +393,10 @@ def enqueue_prompt(
     return job.payload(position)
 
 
-def enqueue_retake(task_id: str, index: Any, voice: str = "") -> dict:
+def enqueue_retake(task_id: str, index: Any, voice: str = "", text: str = "") -> dict:
     """Queue one narration line to be recorded again. Returns at once.
     ``voice`` is another narrator to say it; left out, the video's own.
+    ``text``: new words for it; left out, the words it has.
 
     Behind the pictures already waiting, and ahead of the ones queued after
     it: one worker does them all, so a line is never recorded while a picture
@@ -403,11 +407,12 @@ def enqueue_retake(task_id: str, index: Any, voice: str = "") -> dict:
     voice = str(voice or "").strip()
     if len(voice) > 300:
         raise SceneError("that is not the name of a voice")
-    found = narration_retake.check(task_id, index, voice)
+    found = narration_retake.check(task_id, index, voice, text)
+    text = narration_retake.new_words(text)
     job = _Job(
         task_id=task_id,
         index=found["index"],
-        keyword=found["text"],
+        keyword=text or found["text"],
         image_style=None,
         anchor="",
         kind=NARRATION,
@@ -415,6 +420,7 @@ def enqueue_retake(task_id: str, index: Any, voice: str = "") -> dict:
     job.line = found["index"]
     job.caption = found["caption"]
     job.voice = voice
+    job.text = text
     with _LOCK:
         waiting = list(_QUEUE) + ([_RUNNING] if _RUNNING is not None else [])
         if any(one.kind == NARRATION and one.task_id == task_id
@@ -909,7 +915,7 @@ def _run_narration(job: _Job) -> None:
     try:
         job.line = job.index = narration_retake.where(job.task_id, job.line, job.caption)
         made = narration_retake.retake(
-            job.task_id, job.line, wait=True, voice_name=job.voice)
+            job.task_id, job.line, wait=True, voice_name=job.voice, text=job.text)
         job.added = float(made.get("added") or 0.0)
     except SceneError as exc:
         job.state = FAILED

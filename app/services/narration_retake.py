@@ -15,8 +15,10 @@ of the whole narration.
 
 The rules
 ---------
-* **Same words.** The line is spoken as the script has it. Changing what is
-  said is a script edit, and that still needs the whole narration recorded.
+* **Same words, unless new ones are given.** The line is spoken as the script
+  has it. Given new words, it says those, and they are written where the old
+  ones were: in its caption, in the script and in its scene's narration, so
+  recording the whole narration later says them too.
 * **Cut in the silence.** The cuts go at the quietest points before and after
   the line, found in the real waveform, with a few milliseconds of fade so
   nothing clicks. The silence the old line had before and after it is kept.
@@ -281,6 +283,85 @@ def _taken_out(script: str, first: int, last: int) -> str:
     return head + " " + tail
 
 
+#: The most a line given new words can be (characters).
+MAX_LINE = 600
+
+
+def new_words(text) -> str:
+    """New words for one line, checked: one line of speech, with words in it.
+    ``""`` when none are given (the line is said as it is)."""
+    said = " ".join(str(text or "").split())
+    if not said:
+        return ""
+    if len(said) > MAX_LINE:
+        raise RetakeError(
+            f"a line is at most {MAX_LINE} characters; for more, edit the script "
+            "and record the whole narration again")
+    if re.search(r"\[[^\]]*\]", said):
+        raise RetakeError("a pause can't be put inside one line; leave the [ ] out")
+    if not _TOKEN.search(said):
+        raise RetakeError("the new line has no words to say")
+    return said
+
+
+def caption_of(text: str) -> str:
+    """The caption for words said: the words without their punctuation, as
+    the subtitles are written."""
+    return " ".join(match.group() for match in _TOKEN.finditer(str(text or "")))
+
+
+def _reworded_script(script: str, lines: List[str], index: int, text: str) -> str:
+    """The script with line ``index`` saying ``text`` instead; unchanged when
+    the line is not in it."""
+    script = str(script or "")
+    span = _span(script, lines, index)
+    return script if span is None else script[: span[0]] + text + script[span[1]:]
+
+
+def _recaptioned(text: str, index: int, caption: str) -> str:
+    """The subtitle file with cue ``index`` showing ``caption``."""
+    rows = text.split("\n")
+    cue, at = -1, 0
+    while at < len(rows):
+        if pauses._TIMING_LINE.match(rows[at].rstrip("\r")):
+            cue += 1
+            if cue == index:
+                end = at + 1
+                while end < len(rows) and rows[end].strip():
+                    end += 1
+                ending = "\r" if rows[at].endswith("\r") else ""
+                rows[at + 1: end] = [caption + ending]
+                break
+        at += 1
+    return "\n".join(rows)
+
+
+def _reword(task_id: str, lines: List[str], index: int, text: str) -> None:
+    """Line ``index`` says ``text`` now, in the script and in the scene that
+    says it: recording the whole narration again keeps the new words."""
+    payload = scene_manifest.load_raw(task_id)
+    script = str(payload.get("script") or "")
+    changed = _reworded_script(script, lines, index, text)
+    if changed != script:
+        task_artifacts.patch_script_data(task_id, script=changed)
+
+    with scene_editor._editing(task_id):
+        scenes = scene_manifest.load(task_id).get("scenes") or []
+        said = [str(scene.get("narration") or "") for scene in scenes]
+        span = _span("\n".join(said), lines, index)
+        if span is None:
+            return
+        starts = 0
+        for scene, words in zip(scenes, said):
+            if starts <= span[0] and span[1] <= starts + len(words):
+                scene["narration"] = (words[: span[0] - starts] + text
+                                      + words[span[1] - starts:])
+                with edit_history.paused():
+                    scene_manifest.save_scenes(task_id, scenes)
+                return
+            starts += len(words) + 1
+
+
 def _take_words(take_path: str, tokens: List[str], starts_at: float,
                 seconds: float, skipped: float) -> list:
     """When each word of the new take is said, on the narration's clock.
@@ -375,16 +456,35 @@ def _move_pictures(task_id: str, at: float, by: float) -> Optional[int]:
 # ---------------------------------------------------------------------------
 # Recording one line again
 # ---------------------------------------------------------------------------
+def _own_voice(task_id: str, payload: Optional[dict] = None):
+    """The voice the narration was recorded with and its speed:
+    ``.voice_name``, ``.voice_rate``. A language version whose narration a
+    voice recorded in the Languages panel has that voice, even when it was
+    made before the video's own settings said so."""
+    from app.services import language_version
+
+    payload = scene_manifest.load_raw(task_id) if payload is None else payload
+    made = language_version.recorded_with(payload or {})
+    if made:
+        return SimpleNamespace(voice_name=made["voice"], voice_rate=made["rate"])
+    params = scene_editor.load_params(task_id)
+    return SimpleNamespace(voice_name=str(getattr(params, "voice_name", "") or ""),
+                           voice_rate=float(getattr(params, "voice_rate", 1.0) or 1.0))
+
+
 def _record(params, voice_name: str = "") -> Callable[[str, str], bool]:
     """The voice that says a line. ``voice_name`` is another narrator than the
-    video's own, for this line only."""
+    video's own, for this line only. A cloned Qwen voice speaks at its own
+    pace: the video's speed belongs to its own narrator."""
     name = str(voice_name or "").strip() or params.voice_name
+    rate = (1.0 if voice_name and voice.is_qwen3_voice(voice.parse_voice_name(name))
+            else params.voice_rate)
 
     def record(text: str, target: str) -> bool:
         made = voice.tts(
             text=text,
             voice_name=voice.parse_voice_name(name),
-            voice_rate=params.voice_rate,
+            voice_rate=rate,
             voice_file=target,
         )
         return made is not None and os.path.isfile(target)
@@ -431,18 +531,18 @@ def line(task_id: str, index) -> dict:
     }
 
 
-def check(task_id: str, index, voice_name: str = "") -> dict:
+def check(task_id: str, index, voice_name: str = "", text: str = "") -> dict:
     """Whether line ``index`` can be recorded again, asked before it is put in
     the queue so a refusal is said on the click and not minutes later.
-    ``voice_name`` is the narrator to say it, when not the video's own.
-    Returns ``{"index", "caption", "text"}``."""
+    ``voice_name`` is the narrator to say it, when not the video's own;
+    ``text`` new words for it. Returns ``{"index", "caption", "text"}``."""
     from app.services import scene_video
 
+    new_words(text)
     scene_editor._require_idle(task_id)
     scene_video.refuse_while_running()
     payload, _, _, cues, position = _checked(task_id, index, voiced=True)
-    if not str(voice_name or getattr(
-            scene_editor.load_params(task_id), "voice_name", "") or "").strip():
+    if not str(voice_name or _own_voice(task_id, payload).voice_name or "").strip():
         raise RetakeError("this video has no voice set to record the line with")
     return {
         "index": position,
@@ -465,7 +565,8 @@ def narrator(task_id: str) -> dict:
     from app.services import new_video
 
     params = scene_editor.load_params(task_id)
-    name = str(getattr(params, "voice_name", "") or "").strip()
+    own = _own_voice(task_id)
+    name = str(own.voice_name or "").strip()
     silent = not name or voice.is_no_voice(name)
     return {
         "voice": "" if silent else name,
@@ -473,7 +574,7 @@ def narrator(task_id: str) -> dict:
         "servers": [{"id": server, "label": label}
                     for server, label in new_video.TTS_SERVERS],
         "language": str(getattr(params, "video_language", "") or ""),
-        "rate": float(getattr(params, "voice_rate", 1.0) or 1.0),
+        "rate": float(own.voice_rate or 1.0),
     }
 
 
@@ -496,17 +597,19 @@ def where(task_id: str, index, caption: str) -> int:
 
 
 def retake(task_id: str, index, record: Optional[Callable[[str, str], bool]] = None,
-           *, wait: bool = False, voice_name: str = "") -> dict:
+           *, wait: bool = False, voice_name: str = "", text: str = "") -> dict:
     """Record narration line ``index`` again and put it where the old one was.
 
     ``record(text, path)`` writes the spoken line to ``path``; left out, it is
     the video's own voice, or ``voice_name`` when another narrator is to say
-    this line. ``wait`` waits for a line being removed instead of
-    refusing. Returns what changed:
+    this line. ``text``: new words for the line, said instead and written
+    into its caption, the script and its scene. ``wait`` waits for a line
+    being removed instead of refusing. Returns what changed:
     ``{"index", "text", "was", "now", "added", "duration"}`` (seconds).
     """
     from app.services import scene_video
 
+    text = new_words(text)
     scene_editor._require_idle(task_id)
     # A batch of video scenes has the whole graphics card, and a local voice
     # needs part of it.
@@ -515,7 +618,7 @@ def retake(task_id: str, index, record: Optional[Callable[[str, str], bool]] = N
         raise scene_editor.SceneBusyError(
             "another narration line is being recorded; wait for it to finish")
     try:
-        return _retake(task_id, index, record, voice_name)
+        return _retake(task_id, index, record, voice_name, text)
     finally:
         _ONE_AT_A_TIME.release()
 
@@ -531,7 +634,12 @@ def _checked(task_id: str, index, *, voiced: bool):
         raise RetakeError(
             "the script was changed and the narration not recorded since, so "
             "the lines no longer match it; re-record the whole narration first")
-    if voiced and str((payload.get("params") or {}).get("custom_audio_file") or "").strip():
+    from app.services import language_version
+
+    # A language version's narration is a file too, but one a voice recorded
+    # in the Languages panel: that voice can record a line of it.
+    if voiced and str((payload.get("params") or {}).get("custom_audio_file") or "").strip() \
+            and not language_version.recorded_with(payload):
         raise RetakeError(
             "this narration is an audio file you supplied, so there is no "
             "voice to record one line with")
@@ -614,16 +722,20 @@ def _placed(task_id: str, index, *, voiced: bool = True) -> SimpleNamespace:
         cut_from=cut_from, cut_to=cut_to)
 
 
-def _retake(task_id: str, index, record, voice_name: str = "") -> dict:
+def _retake(task_id: str, index, record, voice_name: str = "", new_text: str = "") -> dict:
     at = _placed(task_id, index)
     payload, audio, subtitle, cues = at.payload, at.audio, at.subtitle, at.cues
     position, line, text, task_dir, heard = at.position, at.line, at.text, at.task_dir, at.heard
+    old_lines = [str(cue[1] or "") for cue in cues]
+    reworded = bool(new_text) and new_text != text
+    if reworded:
+        text, line = new_text, caption_of(new_text)
     rate, channels, kbps, samples, length = at.rate, at.channels, at.kbps, at.samples, at.length
     cut_from, cut_to = at.cut_from, at.cut_to
 
     if record is None:
-        params = scene_editor.load_params(task_id)
-        if not str(voice_name or getattr(params, "voice_name", "") or "").strip():
+        params = _own_voice(task_id, payload)
+        if not str(voice_name or params.voice_name or "").strip():
             raise RetakeError("this video has no voice set to record the line with")
         record = _record(params, voice_name) if voice_name else _record(params)
 
@@ -645,7 +757,8 @@ def _retake(task_id: str, index, record, voice_name: str = "") -> dict:
             written = handle.read()
         partial = f"{subtitle}.{os.getpid()}.part"
         with open(partial, "w", encoding="utf-8", newline="") as handle:
-            handle.write(_moved_subtitles(written, position, added))
+            moved_cues = _moved_subtitles(written, position, added)
+            handle.write(_recaptioned(moved_cues, position, line) if reworded else moved_cues)
         os.replace(partial, subtitle)
 
         if heard:
@@ -675,6 +788,8 @@ def _retake(task_id: str, index, record, voice_name: str = "") -> dict:
 
     (begins, stops), _ = cues[position]
     _move_pictures(task_id, (float(begins) + float(stops)) / 2, added)
+    if reworded:
+        _reword(task_id, old_lines, position, text)
 
     whole = length + added
     old_duration = payload.get("audio_duration")

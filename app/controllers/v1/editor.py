@@ -67,6 +67,7 @@ from app.models.schema import (
     SceneMediaRequest,
     MediaPlaceRequest,
     NarrationCutRequest,
+    NarrationLineRetakeRequest,
     NarrationRetakeRequest,
     NarrationScriptRequest,
     PublishMetadataRequest,
@@ -3086,16 +3087,22 @@ def retake_narration_line(
     request: Request,
     task_id: str = Path(..., description="Task ID"),
     index: int = Path(..., ge=0, description="Narration line, counted like the captions"),
+    body: Optional[NarrationLineRetakeRequest] = Body(None),
 ):
-    """One line, same words, same voice. Everything timed to the voice after
-    it (subtitles, word times, the picture on screen) moves by the difference
-    in length. Answers at once with the queued job: the line waits its turn
-    in the same queue as the pictures, so the two never run together.
+    """One line, same voice; the same words, or new ones given as ``text``
+    (written into its caption, the script and its scene). Everything timed to
+    the voice after it (subtitles, word times, the picture on screen) moves
+    by the difference in length. Answers at once with the queued job: the
+    line waits its turn in the same queue as the pictures, so the two never
+    run together.
     """
     request_id = base.get_task_id(request)
     _require_task(task_id, request_id)
+    text = (body.text if body else "") or ""
+    voice = (body.voice if body else "") or ""
     data = _handle(
-        task_id, request_id, lambda: scene_regen_queue.enqueue_retake(task_id, index)
+        task_id, request_id,
+        lambda: scene_regen_queue.enqueue_retake(task_id, index, voice, text=text)
     )
     return utils.get_response(200, data)
 

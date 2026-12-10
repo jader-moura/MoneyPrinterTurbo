@@ -4858,11 +4858,12 @@ function lineJob(line) {
 /** Puts the retake in the queue. The request comes back at once: the line
     waits its turn behind the pictures, and is never recorded while one is
     drawn. */
-async function retakeLine(line) {
+async function retakeLine(line, text = "", voice = "") {
   try {
     const job = await call(
       "POST",
-      `/tasks/${encodeURIComponent(state.taskId)}/narration/${line.index}/retake`);
+      `/tasks/${encodeURIComponent(state.taskId)}/narration/${line.index}/retake`,
+      text || voice ? { text, voice } : undefined);
     say(job && job.position > 1
       ? `Line ${line.index + 1} queued to be recorded again — ${job.position - 1} ahead of it.`
       : `Line ${line.index + 1} queued to be recorded again. Queue another or keep editing.`);
@@ -4922,18 +4923,77 @@ function drawLinePanel(line) {
   const again = inspectorGroup("Record it again");
   const note = document.createElement("p");
   note.className = "hint";
-  note.textContent = "The same voice says this line again, with the same "
-    + "words, and the new take replaces the old one. Nothing else is recorded. "
-    + "A new take is never exactly as long as the old one, so the picture on "
-    + "screen and everything after this line move by the difference.";
+  note.textContent = "The new take replaces the old one; nothing else is "
+    + "recorded. Change the words to have it say something else (the caption "
+    + "and the script change with them), and choose who says it: another "
+    + "voice is for this line only. A new take is never exactly as long as the "
+    + "old one, so the picture on screen and everything after this line move "
+    + "by the difference.";
   const refusal = retakeRefusal();
-  const record = button("Record this line again", "small", () => retakeLine(line));
+  const words = document.createElement("textarea");
+  words.className = "line-words";
+  words.rows = 3;
+  words.maxLength = 600;
+  words.spellcheck = true;
+  // Words being typed outlive the panel being drawn again (a voice chosen).
+  const typed = state.lineWords && state.lineWords.task === state.taskId
+    && state.lineWords.index === line.index && state.lineWords.was === line.text
+    ? state.lineWords.text : null;
+  words.value = typed === null ? line.text : typed;
+  // What the voice is given, punctuation and all, once it is known.
+  let given = line.text;
+  heardLine(line).then((heard) => {
+    if (!heard || !heard.text) return;
+    const untouched = words.value === given;
+    given = heard.text;
+    if (untouched) words.value = given;
+    drawWords();
+  });
+  const newWords = () => {
+    const now = words.value.replace(/\s+/g, " ").trim();
+    return now && now !== given.replace(/\s+/g, " ").trim() ? now : "";
+  };
+  // Another narrator for this line, or the video's own (editor-voice.js).
+  drawNarratorFields(again);
+  const record = button("Record this line again", "small", () => {
+    state.lineWords = null;
+    retakeLine(line, newWords(), narratorPick.voice);
+  });
   const lineWaiting = lineJob(line);
   record.disabled = !!refusal || !!state.busy || !!lineWaiting;
+  words.disabled = !!refusal || !!lineWaiting;
+  const hear = button("Hear this voice", "small",
+    () => hearNarrator(hear, newWords() || given));
+  hear.title = "Reads the line in the chosen voice, without recording anything.";
+  hear.hidden = !narratorPick.voice;
+  const undoWords = button("Put the words back", "small", () => {
+    words.value = given;
+    state.lineWords = null;
+    drawWords();
+  });
+  function drawWords() {
+    const changed = !!newWords();
+    const other = narratorPick.voice ? ` with ${narratorLabel(narratorPick.voice)}` : "";
+    record.textContent = changed ? `Record the new words${other}`
+      : other ? `Record it${other}` : "Record this line again";
+    undoWords.hidden = !changed;
+  }
+  words.addEventListener("input", () => {
+    state.lineWords = { task: state.taskId, index: line.index, was: line.text,
+      text: words.value };
+    drawWords();
+  });
+  drawWords();
+  // The record button alone on its row: its label says the voice's name.
   const row = document.createElement("div");
   row.className = "row";
   row.append(record);
-  again.append(note, row);
+  const extra = document.createElement("div");
+  extra.className = "row";
+  extra.append(hear, undoWords);
+  again.insertBefore(words, again.querySelector(".narrator-fields"));
+  again.insertBefore(note, words);
+  again.append(extra, row);
   if (refusal) {
     const why = document.createElement("p");
     why.className = "hint warn";
@@ -4949,13 +5009,11 @@ function drawLinePanel(line) {
           + (lineWaiting.position > 1 ? `, ${lineWaiting.position - 1} ahead of it.` : ", next."))
         + " The new take appears here when it is done."
       : "It goes in the queue with the pictures, so it never runs while one "
-        + "is drawn, and takes about a minute once its turn comes. To change "
-        + "the words, edit the script and re-record the narration instead.";
+        + "is drawn, and takes about a minute once its turn comes.";
     again.appendChild(wait);
   }
   ui.inspBody.appendChild(again);
-  // The same line said by another narrator, and choosing more lines.
-  drawNarratorGroup([line.index], line.text);
+  // Choosing more lines, to record several at once.
   drawLineChoosing(1);
 
   drawLinePause(line);

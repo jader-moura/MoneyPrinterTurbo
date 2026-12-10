@@ -164,7 +164,10 @@ class TestThePage:
     def test_several_lines_have_a_panel_of_their_own(self):
         panel = EDITOR.split("function drawLinePanel(")[1].split("\n}\n")[0]
         assert "if (drawLinesPanel()) return;" in panel
-        assert "drawNarratorGroup([line.index], line.text);" in panel
+        # One line: its words and its narrator in one part of the panel.
+        assert "drawNarratorFields(again);" in panel
+        assert "retakeLine(line, newWords(), narratorPick.voice)" in panel
+        assert "drawNarratorGroup(" not in panel
         several = _function("drawLinesPanel")
         assert "if (lines.length < 2) return false;" in several
         assert "drawNarratorGroup(lines" in several
@@ -173,8 +176,16 @@ class TestThePage:
         loaded = _function("loadNarrator")
         assert "/narration/voice" in loaded
         assert "/new-video/voices?" in _function("loadNarratorVoices")
-        group = _function("drawNarratorGroup")
-        assert "optgroup" in group and "This video's voice" in group
+        fields = _function("drawNarratorFields")
+        assert "optgroup" in fields and "This video's voice" in fields
+        assert "drawNarratorFields(box);" in _function("drawNarratorGroup")
+
+    def test_the_voices_appear_once_read_even_after_the_panel_was_redrawn(self):
+        # The panel that asked for them is usually gone by then: the list stayed
+        # at "Choose a voice…" with nothing under it.
+        assert "loadNarrator(redrawNarrator);" in _function("drawNarratorFields")
+        assert 'querySelector(".narrator-fields")' in _function("redrawNarrator")
+        assert "box.isConnected" not in VOICE
 
     def test_the_voice_can_be_heard_before_anything_is_recorded(self):
         heard = _function("hearNarrator")
@@ -185,6 +196,8 @@ class TestThePage:
         sent = _function("retakeLines")
         assert "/narration/retake" in sent and '{ lines, voice: voice || "" }' in sent
 
-    def test_one_line_needs_another_voice_chosen_several_do_not(self):
+    def test_the_video_voice_or_another_is_a_choice_for_one_line_or_several(self):
         group = _function("drawNarratorGroup")
-        assert "(!many && !narratorPick.voice)" in group
+        assert "record.disabled = !!refusal || !!state.busy;" in group
+        sent = EDITOR.split("async function retakeLine(")[1].split("\n}\n")[0]
+        assert "text || voice ? { text, voice } : undefined" in sent

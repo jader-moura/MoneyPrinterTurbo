@@ -1246,6 +1246,14 @@ class NarrationRetakeRequest(BaseModel):
     voice: Optional[str] = Field(default=None, max_length=300)
 
 
+class NarrationLineRetakeRequest(BaseModel):
+    """New words for one narration line; left out or empty, the ones it has.
+    ``voice`` is another narrator to say it; left out, the video's own."""
+
+    text: Optional[str] = Field(default=None, max_length=600)
+    voice: Optional[str] = Field(default=None, max_length=300)
+
+
 class NarrationCutRequest(BaseModel):
     """A stretch of the recorded narration to take out: from ``start`` to
     ``end``, in seconds of the narration."""

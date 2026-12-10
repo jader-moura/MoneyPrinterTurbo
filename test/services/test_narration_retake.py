@@ -220,6 +220,110 @@ class TestWhatIsSaid:
             "Something else entirely.", ["The tent was standing"], 0) == "The tent was standing"
 
 
+class TestNewWords:
+    """The line's script changed before it is said again."""
+
+    NEW = "It was led, they say, by Igor Dyatlov himself!"
+
+    def test_the_new_words_are_said(self, video):
+        _, task_id = video
+        said = []
+        made = narration_retake.retake(task_id, 1, _recorder(1.0, said=said), text=self.NEW)
+        assert said == [self.NEW] and made["text"] == self.NEW
+
+    def test_its_caption_changes_and_no_other(self, video):
+        root, task_id = video
+        narration_retake.retake(task_id, 1, _recorder(3.0), text=self.NEW)
+        cues = finishing.moviepy_subtitles(str(root / task_id / "subtitle.srt"))
+        assert [cue[1] for cue in cues] == [
+            LINES[0].rstrip("."), "It was led they say by Igor Dyatlov himself",
+            LINES[2].rstrip("."), LINES[3].rstrip(".")]
+
+    def test_the_script_and_its_scene_say_them(self, video):
+        _, task_id = video
+        narration_retake.retake(task_id, 1, _recorder(1.0), text=self.NEW)
+        payload = scene_manifest.load_raw(task_id)
+        assert self.NEW in payload["script"] and LINES[1] not in payload["script"]
+        assert [scene["narration"] for scene in payload["scenes"]] == [
+            LINES[0], self.NEW, LINES[2], LINES[3]]
+        assert not payload.get("audio_stale")
+        # Asked again, the line is what it says now.
+        assert narration_retake.line(task_id, 1)["text"] == self.NEW
+
+    def test_the_same_words_given_back_are_a_plain_retake(self, video):
+        _, task_id = video
+        before = scene_manifest.load_raw(task_id)["script"]
+        said = []
+        narration_retake.retake(task_id, 1, _recorder(1.0, said=said),
+                                text="  It was led by   Igor Dyatlov. ")
+        assert said == ["It was led by Igor Dyatlov."]
+        assert scene_manifest.load_raw(task_id)["script"] == before
+
+    def test_words_that_cannot_be_said_are_refused_first(self, video):
+        _, task_id = video
+        for text, match in (("... !", "no words"), ("Wait. [pause: 2s] Go.", "pause"),
+                            ("word " * 200, "at most")):
+            with pytest.raises(narration_retake.RetakeError, match=match):
+                narration_retake.check(task_id, 1, text=text)
+
+    def test_the_page_sends_the_new_words(self):
+        assert "Record the new words" in JS
+        assert "retakeLine(line, newWords(), narratorPick.voice)" in JS
+        assert "text || voice ? { text, voice } : undefined" in JS
+
+
+class TestALanguageVersionsOwnVoice:
+    """A language version narrated in the Languages panel by a Qwen voice is
+    kept as a file, and named the old video's voice (Kokoro at 0.8): one line
+    of it was refused as "an audio file you supplied"."""
+
+    def _versioned(self, task_id, recorded=True):
+        payload = scene_manifest.load_raw(task_id)
+        payload["params"] = {**payload["params"], "voice_name": "kokoro:am_echo",
+                             "voice_rate": 0.8,
+                             "custom_audio_file": payload["audio_file"]}
+        if recorded:
+            payload["recorded_with"] = {"voice": "qwen3:Minha Voz-Male", "rate": 1.0}
+        task_artifacts.write_script_data(task_id, payload)
+
+    def _heard(self, monkeypatch):
+        asked = []
+
+        def tts(text, voice_name, voice_rate, voice_file, **kwargs):
+            asked.append((voice_name, voice_rate))
+            return _recorder(1.0)(text, voice_file) and object()
+
+        monkeypatch.setattr(narration_retake.voice, "tts", tts)
+        return asked
+
+    def test_a_line_is_recorded_with_the_voice_that_recorded_it(self, video, monkeypatch):
+        _, task_id = video
+        self._versioned(task_id)
+        asked = self._heard(monkeypatch)
+        narration_retake.retake(task_id, 1)
+        assert asked == [("qwen3:Minha Voz-Male", 1.0)]
+        assert narration_retake.narrator(task_id)["voice"] == "qwen3:Minha Voz-Male"
+        assert narration_retake.narrator(task_id)["server"] == "qwen3"
+
+    def test_a_file_of_ones_own_is_still_refused(self, video):
+        _, task_id = video
+        self._versioned(task_id, recorded=False)
+        with pytest.raises(narration_retake.RetakeError, match="audio file you supplied"):
+            narration_retake.retake(task_id, 1, _recorder(1.0))
+
+    def test_another_qwen_narrator_speaks_at_its_own_pace(self, video, monkeypatch):
+        _, task_id = video
+        self._versioned(task_id, recorded=False)
+        payload = scene_manifest.load_raw(task_id)
+        payload["params"].pop("custom_audio_file")
+        task_artifacts.write_script_data(task_id, payload)
+        asked = self._heard(monkeypatch)
+        narration_retake.retake(task_id, 1, voice_name="qwen3:Olivia Test-Female")
+        narration_retake.retake(task_id, 2, voice_name="en-US-AriaNeural-Female")
+        assert asked == [("qwen3:Olivia Test-Female", 1.0),
+                         ("en-US-AriaNeural", 0.8)]
+
+
 class TestWhenItCannotBeDone:
     def _untouched(self, root, task_id, attempt, match):
         audio = root / task_id / "audio.mp3"
@@ -292,7 +396,7 @@ class TestThePage:
         assert '"take=" + Date.now()' in watch and "ui.narration.src =" in watch
 
     def test_the_retake_is_queued_and_the_queue_names_the_line(self):
-        retake = JS.split("async function retakeLine(line) {")[1].split("\n}\n")[0]
+        retake = JS.split("async function retakeLine(line, text = \"\", voice = \"\") {")[1].split("\n}\n")[0]
         assert "watchQueue();" in retake and "run(" not in retake
         queue = JS.split("function drawQueue() {")[1].split("\nfunction ")[0]
         assert "`Narration line ${job.line + 1}`" in queue
@@ -506,6 +610,28 @@ class TestInTheQueue:
         assert len(said) == 1 and abs(done["added"] + 0.6) < 0.15
         assert len(_loud(root / task_id / "audio.mp3")) == 4
         assert not scene_regen_queue.snapshot()["busy"]
+
+    def test_new_words_wait_in_the_queue_with_the_line(self, queued):
+        _, task_id, said = queued
+        job = scene_regen_queue.enqueue_retake(task_id, 1, text="Igor led them all.")
+        assert job["keyword"] == "Igor led them all."
+        _work_one()
+        assert said == ["Igor led them all."]
+        assert _job(task_id, job["id"])["state"] == "done"
+
+    def test_the_route_takes_new_words(self, queued):
+        from fastapi.testclient import TestClient
+        from app import asgi
+
+        _, task_id, said = queued
+        made = TestClient(asgi.app).post(
+            f"/api/v1/tasks/{task_id}/narration/1/retake", json={"text": "Igor led."})
+        assert made.status_code == 200, made.text
+        plain = TestClient(asgi.app).post(f"/api/v1/tasks/{task_id}/narration/2/retake")
+        assert plain.status_code == 200, plain.text
+        _work_one()
+        _work_one()
+        assert said == ["Igor led.", LINES[2]]
 
     def test_it_waits_behind_the_picture_queued_before_it(self, queued, picture):
         _, task_id, said = queued
