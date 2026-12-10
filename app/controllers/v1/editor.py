@@ -3184,7 +3184,8 @@ def translate_language(
     return utils.get_response(200, _handle(
         task_id, request_id,
         lambda: language_version.start_translating(
-            task_id, language, again=body.again, script=body.script)))
+            task_id, language, again=body.again, script=body.script,
+            texts=body.texts)))
 
 
 @router.put(
@@ -3207,7 +3208,8 @@ def save_language_draft(
     return utils.get_response(200, _handle(
         task_id, request_id, lambda: language_version.save(
             task_id, language, rows(body.lines), rows(body.texts),
-            subtitles=body.subtitles, subtitle_text=body.subtitle_text)))
+            subtitles=body.subtitles, subtitle_text=body.subtitle_text,
+            narration_text=body.narration_text)))
 
 
 @router.post(

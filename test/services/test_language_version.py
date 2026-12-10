@@ -257,6 +257,35 @@ class TestTheDraft:
         assert by_words["Nine hikers\n\n1959"] == "ES Nine hikers\n\n1959"
         assert language_version.draft(task_id, "es")["script"] == found["script"]
 
+    def test_portuguese_is_asked_for_as_brazilian(self, task_root):
+        task_id = _video(task_root)
+        prompts = []
+        _, answer = _answering("PT ")
+
+        def heard(prompt, *args, **kwargs):
+            prompts.append(prompt)
+            return answer(prompt, *args, **kwargs)
+
+        with patch.object(llm, "_generate_response", side_effect=heard):
+            language_version.translate(task_id, "pt", script=True)
+        assert prompts and all("Brazilian Portuguese" in prompt for prompt in prompts)
+        assert language_version.translated_as("es") == "Spanish"
+        assert language_version.draft(task_id, "pt")["name"] == "Portuguese"
+
+    def test_the_script_alone_is_translated_again(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        language_version.save(task_id, "es", texts=[
+            {"from": "Nine hikers\n\n1959", "to": "Nueve\n\n1959"}])
+        asked, answer = _answering("NEW ")
+        with patch.object(llm, "_generate_response", side_effect=answer):
+            found = language_version.translate(task_id, "es", again=True, script=True,
+                                               texts=False)
+        assert found["script"] == " ".join(f"NEW {old}" for old in SPANISH)
+        by_words = {row["from"]: row["to"] for row in found["texts"]}
+        assert by_words["Nine hikers\n\n1959"] == "Nueve\n\n1959"
+        assert sorted(sum(asked, [])) == sorted(SPANISH)
+
     def test_only_what_is_new_is_asked_for_after_the_script_changes(self, task_root):
         task_id = _video(task_root)
         _translated(task_id)
@@ -585,6 +614,47 @@ class TestRecordedWithAQwenVoice:
         _translated(task_id)
         _, said = self._narrated(task_id, rate=1.1)
         assert said[0]["rate"] == 1.1
+
+    def test_a_text_of_ones_own_is_read_instead(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        language_version.save(task_id, "es", narration_text="  Mi propio guion.\nEntero.  ")
+        assert language_version.draft(task_id, "es")["narration_text"] == \
+            "Mi propio guion.\nEntero."
+        _, said = self._narrated(task_id)
+        assert said[0]["text"] == "Mi propio guion.\nEntero."
+        # The subtitles show what is said.
+        kept = language_version._draft(task_id, "es")
+        assert language_version._subtitle_text(task_id, "es", kept) == "Mi propio guion.\nEntero."
+
+    def test_pasted_into_an_untranslated_video_nothing_is_translated(self, task_root):
+        task_id = _video(task_root)
+        language_version.save(task_id, "es", narration_text="Todo mío.")
+        with patch.object(llm, "_generate_response",
+                          side_effect=AssertionError("not to be asked")):
+            _, said = self._narrated(task_id)
+        assert said[0]["text"] == "Todo mío."
+
+    def test_the_translated_script_given_back_or_emptied_is_not_ones_own(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        script = language_version.translated_script(task_id, "es")
+        language_version.save(task_id, "es", narration_text=script)
+        assert language_version.draft(task_id, "es")["narration_text"] == ""
+        language_version.save(task_id, "es", narration_text="Otro.")
+        language_version.save(task_id, "es", narration_text="")
+        assert language_version.draft(task_id, "es")["narration_text"] == ""
+
+    def test_translating_the_script_again_replaces_ones_own_text(self, task_root):
+        task_id = _video(task_root)
+        _translated(task_id)
+        language_version.save(task_id, "es", narration_text="Otro.")
+        _, answer = _answering("NEW ")
+        with patch.object(llm, "_generate_response", side_effect=answer):
+            found = language_version.translate(task_id, "es", again=True, script=True,
+                                               texts=False)
+        assert found["narration_text"] == ""
+        assert found["script"].startswith("NEW ")
 
     def test_a_script_not_translated_yet_is_translated_first(self, task_root):
         task_id = _video(task_root)

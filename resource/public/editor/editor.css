@@ -2755,7 +2755,8 @@ canvas.wave {
   font-size: 13px;
 }
 #lang-texts-box summary { cursor: pointer; font-size: 12px; color: var(--muted); margin: 6px 0; }
-.script-panel #lang-subtitle-text { width: 100%; font-size: 12px; }
+.script-panel #lang-subtitle-text, .script-panel #lang-script-text { width: 100%; font-size: 12px; }
+.script-panel #lang-script-text { resize: vertical; min-height: 180px; line-height: 1.45; }
 #lang-source.missing { border-color: var(--warn); }
 #lang-source, #lang-pick {
   padding: 5px 8px;

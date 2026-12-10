@@ -245,6 +245,7 @@ function languageRow(kind, row) {
       // Only the numbers: redrawing the rows would take the box being typed in.
       if (lang.draft) {
         lang.draft.missing = draft.missing;
+        lang.draft.lines_missing = draft.lines_missing;
         lang.draft.script = draft.script;
       }
       drawLanguageSteps();
@@ -267,6 +268,8 @@ function drawLanguageDraft() {
   const texts = langEl("lang-texts");
   texts.innerHTML = "";
   for (const row of draft.texts) texts.appendChild(languageRow("texts", row));
+  // The user's own text, or else the translated script, to start from.
+  langEl("lang-script-text").value = draft.narration_text || draft.script || "";
   langEl("lang-subtitles").checked = !!draft.subtitles;
   // The user's own text, or else the translated script, to start from.
   langEl("lang-subtitle-text").value = draft.subtitle_text || draft.script || "";
@@ -373,10 +376,12 @@ function drawLanguageNarration() {
     hint.className = "hint warn";
   } else {
     // Qwen reads about three and a half times slower than the speech.
-    const characters = (draft.script || draft.lines.map((row) => row.from).join(" ")).length;
+    const characters = (draft.narration_text || draft.script
+      || draft.lines.map((row) => row.from).join(" ")).length;
     const minutes = Math.max(1, Math.round(characters / 15 * 3.5 / 60));
-    hint.textContent = (draft.lines_missing
-      ? "The script is translated first. " : "The translated script is read as it is. ")
+    hint.textContent = (draft.narration_text ? "Your text is read as it is. "
+      : draft.lines_missing ? "The script is translated first. "
+      : "The translated script is read as it is. ")
       + `Recording takes about ${minutes} min; the graphics card is busy meanwhile.`;
   }
   const narrating = busy && lang.info.job.kind === "narrate";
@@ -386,6 +391,30 @@ function drawLanguageNarration() {
   langEl("lang-voice-listen").disabled = busy || !speaks || !select.value;
   select.disabled = busy || !voices.length;
   langEl("lang-voice-speed").disabled = busy;
+
+  // What the narrator reads, to correct (or replace) before it is recorded.
+  const lines = draft.lines || [];
+  const left = draft.lines_missing || 0;
+  const own = !!draft.narration_text;
+  const translating = busy && lang.info.job.kind === "translate";
+  langEl("lang-script-summary").textContent = own
+    ? "Read and correct the script (your own text)"
+    : translating ? "The script is being translated…"
+    : left === lines.length ? "The script is not translated yet"
+    : left ? `The script: ${left} of ${lines.length} sentences not translated yet`
+    : "Read and correct the script";
+  langEl("lang-script-text").disabled = busy;
+  langEl("lang-script-text").placeholder = left
+    ? "Press “Translate the script”, or paste a script of your own here." : "";
+  langEl("lang-script-note").textContent = own
+    ? "Your own text is read. Empty the box to read the translated script again."
+    : left && !translating ? `${left} sentence(s) of the script are not translated yet, `
+      + "so the box shows nothing of it." : "";
+  // Translating fills only what is missing; with one's own text, nothing shows.
+  langEl("lang-script-translate").hidden = own || !left;
+  langEl("lang-script-translate").disabled = busy;
+  langEl("lang-script-again").hidden = !own && left === lines.length;
+  langEl("lang-script-again").disabled = busy;
 }
 
 /** The pace to record at: 1 is the voice's own. */
@@ -562,22 +591,51 @@ langEl("lang-source").addEventListener("change", async (event) => {
     langSay(String(error.message || error), "error");
   }
 });
-langEl("lang-again").addEventListener("click", () => {
-  // Corrections made by hand would be written over: only on a second press.
-  const button = langEl("lang-again");
+/** A button that does ``then`` only when pressed a second time, within 4 s:
+    it writes over corrections made by hand. */
+function pressedTwice(button, label, then) {
   if (button.dataset.sure !== "yes") {
     button.dataset.sure = "yes";
     button.textContent = "Press again: it replaces your corrections";
     setTimeout(() => {
       button.dataset.sure = "";
-      button.textContent = "Translate them all again";
+      button.textContent = label;
     }, 4000);
     return;
   }
   button.dataset.sure = "";
-  button.textContent = "Translate them all again";
-  startLanguageJob("/translate", { again: true, script: false }, "Starting…");
+  button.textContent = label;
+  then();
+}
+
+langEl("lang-again").addEventListener("click", () => pressedTwice(
+  langEl("lang-again"), "Translate them all again",
+  () => startLanguageJob("/translate", { again: true, script: false }, "Starting…")));
+langEl("lang-script-text").addEventListener("change", async (event) => {
+  const text = event.target.value.trim();
+  try {
+    const draft = await call("PUT", langCode(), { narration_text: text });
+    if (lang.draft) {
+      lang.draft.narration_text = draft.narration_text;
+      lang.draft.script = draft.script;
+    }
+    // Emptied: the translated script comes back into the box.
+    if (!text) event.target.value = draft.script || "";
+    drawLanguageSteps();
+    langSay(draft.narration_text ? "Saved: your text is what will be read."
+      : "Saved: the translated script is what will be read.");
+  } catch (error) {
+    langSay(String(error.message || error), "error");
+  }
 });
+langEl("lang-script-translate").addEventListener("click", () => {
+  langEl("lang-script-box").open = true;
+  startLanguageJob("/translate", { again: false, script: true, texts: false }, "Starting…");
+});
+langEl("lang-script-again").addEventListener("click", () => pressedTwice(
+  langEl("lang-script-again"), "Translate the script again",
+  () => startLanguageJob("/translate", { again: true, script: true, texts: false },
+    "Starting…")));
 langEl("lang-subtitles").addEventListener("change", (event) => {
   drawLanguageSteps();
   saveLanguageDraft({ subtitles: event.target.checked });

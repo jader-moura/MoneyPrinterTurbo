@@ -1420,6 +1420,9 @@ class LanguageDraftRequest(BaseModel):
     #: translation of the script).
     subtitles: Optional[bool] = None
     subtitle_text: Optional[str] = Field(default=None, max_length=200000)
+    #: What a voice recorded here reads, written or pasted whole (empty: the
+    #: translated script).
+    narration_text: Optional[str] = Field(default=None, max_length=200000)
 
 
 class LanguageNarrateRequest(BaseModel):
@@ -1436,6 +1439,8 @@ class LanguageTranslateRequest(BaseModel):
 
     again: bool = False
     script: bool = False
+    #: False: the titles and YouTube text are left as they are (only the script).
+    texts: bool = True
 
 
 class LanguageSourceRequest(BaseModel):

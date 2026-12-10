@@ -111,6 +111,18 @@ def language_name(code: Any) -> str:
     return voice_service.LANGUAGE_NAMES.get(str(code or "").strip().lower(), "")
 
 
+#: The language as the model is asked to write it, where the name alone
+#: leaves it to choose: "Portuguese" came back as Portugal's.
+_TRANSLATED_AS = {"pt": "Brazilian Portuguese (pt-BR)"}
+
+
+def translated_as(code: Any) -> str:
+    """What the model is asked to translate into: ``Brazilian Portuguese
+    (pt-BR)`` for ``pt``, else the language's name."""
+    code = str(code or "").strip().lower()
+    return _TRANSLATED_AS.get(code) or language_name(code)
+
+
 def _language(code: Any) -> str:
     known = str(code or "").strip().lower()
     if not language_name(known):
@@ -335,6 +347,9 @@ def _draft(task_id: str, language: str) -> dict:
         # wrote or pasted, or else the translation of the script.
         "subtitles": bool(saved.get("subtitles")),
         "subtitle_text": str(saved.get("subtitle_text") or "").strip(),
+        # What a voice recorded here reads: the user's own text, written or
+        # pasted whole, or else the translation of the script.
+        "narration_text": str(saved.get("narration_text") or "").strip(),
     }
 
 
@@ -370,9 +385,16 @@ def translated_script(task_id: str, language: str, draft: Optional[dict] = None)
     return "\n".join(lines)
 
 
+def narration_text(task_id: str, language: str, draft: Optional[dict] = None) -> str:
+    """What a voice recorded here reads: the user's own text, or the
+    translated script (``""`` while it is not all translated)."""
+    draft = draft or _draft(task_id, language)
+    return draft["narration_text"] or translated_script(task_id, language, draft)
+
+
 def _subtitle_text(task_id: str, language: str, kept: dict) -> str:
-    """The text the subtitles show: the user's, or the translated script."""
-    return kept["subtitle_text"] or translated_script(task_id, language, kept)
+    """The text the subtitles show: the user's, or what is read."""
+    return kept["subtitle_text"] or narration_text(task_id, language, kept)
 
 
 def draft(task_id: str, language: Any) -> dict:
@@ -406,6 +428,7 @@ def draft(task_id: str, language: Any) -> dict:
         "script": translated_script(task_id, language, kept),
         "subtitles": kept["subtitles"],
         "subtitle_text": kept["subtitle_text"],
+        "narration_text": kept["narration_text"],
         "audio": audio and {"name": audio.get("name") or "", "seconds": audio.get("seconds") or 0,
                             "voice": audio.get("voice") or ""},
         "version": kept["version"] if _exists(kept["version"]) else "",
@@ -452,13 +475,21 @@ def describe(task_id: str) -> dict:
 
 
 def save(task_id: str, language: Any, lines: Any = None, texts: Any = None,
-         *, subtitles: Optional[bool] = None, subtitle_text: Optional[str] = None) -> dict:
+         *, subtitles: Optional[bool] = None, subtitle_text: Optional[str] = None,
+         narration_text: Optional[str] = None) -> dict:
     """Keep translations corrected by hand: ``[{"from", "to"}]`` for the
     sentences and for the wordings. Only the ones given are changed. Also
-    whether the new video has subtitles, and their text."""
+    whether the new video has subtitles, and their text, and the text a
+    voice recorded here reads (empty: the translated script)."""
     language = _language(language)
     with scene_editor._editing(task_id):
         kept = _draft(task_id, language)
+        if narration_text is not None:
+            text = str(narration_text).strip()
+            # The translated script given back as it is: not a text of one's own.
+            kept["narration_text"] = (
+                "" if text == translated_script(task_id, language, {**kept, "narration_text": ""})
+                else text)
         if subtitles is not None:
             kept["subtitles"] = bool(subtitles)
         if subtitle_text is not None:
@@ -547,19 +578,19 @@ def _can_narrate(task_id: str, language: str, voice_name: str) -> None:
 
 def narrate(task_id: str, language: Any, voice_name: Any, *,
             report: Optional[Report] = None, rate: Optional[float] = None) -> dict:
-    """Record the translated script in ``voice_name`` and keep it as this
-    language's narration, as if it had been uploaded. The script is
-    translated first where it is not yet; the subtitles, if wanted, are then
-    exactly what is said."""
+    """Record the narration text (the user's own, or else the translated
+    script) in ``voice_name`` and keep it as this language's narration, as
+    if it had been uploaded. The script is translated first where it is not
+    yet; the subtitles, if wanted, are then exactly what is said."""
     language = _language(language)
     voice_name = str(voice_name or "").strip()
     report = report or (lambda step, share: None)
     _can_narrate(task_id, language, voice_name)
     name = language_name(language)
-    if not translated_script(task_id, language):
+    if not narration_text(task_id, language):
         translate(task_id, language,
                   lambda step, share: report(step, 0.15 * share), script=True)
-    text = translated_script(task_id, language)
+    text = narration_text(task_id, language)
     if not text:
         raise LanguageError(
             f"some sentences of the script could not be translated into {name}; "
@@ -646,7 +677,7 @@ def _translate_blocks(texts: List[str], limits: List[int], language: str,
                 pieces.append(line.strip())
                 most.append(limit if "\n" not in text else 0)
     answers = iter(llm.translate_lines(
-        pieces, language_name(language), subject=subject,
+        pieces, translated_as(language), subject=subject,
         what="words shown on screen (titles, captions, figures) and its text for YouTube",
         limits=most, progress=progress))
     translated = []
@@ -658,19 +689,24 @@ def _translate_blocks(texts: List[str], limits: List[int], language: str,
 
 
 def translate(task_id: str, language: Any, report: Optional[Report] = None,
-              *, again: bool = False, script: bool = False) -> dict:
+              *, again: bool = False, script: bool = False,
+              texts: bool = True) -> dict:
     """Have the model translate what is not translated yet: everything
     written on the video and for YouTube, and with ``script`` the sentences
     of the script before it (wanted only for subtitles or for a narration
-    recorded here). With ``again``, all of it, over what is there. Kept as
-    it goes."""
+    recorded here). With ``again``, all of it, over what is there. Without
+    ``texts`` the written words are left as they are (only the script).
+    Kept as it goes."""
     language = _language(language)
     report = report or (lambda step, share: None)
     kept = _draft(task_id, language)
     if again:
-        kept["texts"] = {}
+        if texts:
+            kept["texts"] = {}
         if script:
+            # Translated again, the script is what is read: one's own text goes.
             kept["lines"] = {}
+            kept["narration_text"] = ""
     payload = scene_manifest.load_raw(task_id)
     subject = str((payload.get("params") or {}).get("video_subject") or "")
     sentences = [
@@ -681,6 +717,7 @@ def translate(task_id: str, language: Any, report: Optional[Report] = None,
     wanted = [at for at, sentence in enumerate(sentences)
               if script and not _translated(kept, "lines", sentence)]
     name = language_name(language)
+    target = translated_as(language)
     try:
         if wanted:
             report(f"Translating the script into {name}", 0.0)
@@ -691,7 +728,7 @@ def translate(task_id: str, language: Any, report: Optional[Report] = None,
             asked = (list(range(first, last + 1))
                      if last + 1 - first <= 2 * len(wanted) else wanted)
             answers = llm.translate_lines(
-                [sentences[at] for at in asked], name, subject=subject,
+                [sentences[at] for at in asked], target, subject=subject,
                 progress=lambda share: report(
                     f"Translating the script into {name}", 0.8 * share))
             for at, answer in zip(asked, answers):
@@ -699,7 +736,7 @@ def translate(task_id: str, language: Any, report: Optional[Report] = None,
                     kept["lines"][sentences[at]] = answer
             _write_json(_draft_file(task_id, language), kept)
         written = [(what, text, most) for what, text, most in _written(task_id)
-                   if not _translated(kept, "texts", text)]
+                   if texts and not _translated(kept, "texts", text)]
         if written:
             begin = 0.8 if wanted else 0.0
             report("Translating the titles and the text for YouTube", begin)
@@ -1323,14 +1360,15 @@ def _start(task_id: str, kind: str, language: str, work: Callable[[Report], Any]
 
 
 def start_translating(task_id: str, language: Any, *, again: bool = False,
-                      script: bool = False) -> dict:
+                      script: bool = False, texts: bool = True) -> dict:
     """Translate behind the editor; :func:`job` says how far it is."""
     language = _language(language)
     if script and not _script(task_id).strip():
         raise LanguageError("this video has no script to translate")
 
     def work(report: Report) -> dict:
-        found = translate(task_id, language, report, again=again, script=script)
+        found = translate(task_id, language, report, again=again, script=script,
+                          texts=texts)
         return {"missing": found["missing"], "lines_missing": found["lines_missing"],
                 "script": script}
 

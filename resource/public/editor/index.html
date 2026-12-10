@@ -410,6 +410,12 @@
     <div id="lang-voice-box" class="lang-voice" hidden>
       <div class="row">
         <label class="mini">Narrator <select id="lang-voice"></select></label>
+        <button id="lang-voice-listen" class="btn small" type="button"
+          title="Hear this voice read the start of the translated script.">Listen</button>
+        <button id="lang-voice-manage" class="btn small" type="button"
+          title="Make, test or delete voices.">Voices…</button>
+      </div>
+      <div class="row">
         <label class="mini" title="Normal is the pace of the recording the voice was made from.">Speed
           <select id="lang-voice-speed">
             <option value="0.9">Slower</option>
@@ -417,11 +423,21 @@
             <option value="1.1">A little faster</option>
             <option value="1.2">Faster</option>
           </select></label>
-        <button id="lang-voice-listen" class="btn small" type="button"
-          title="Hear this voice read the start of the translated script.">Listen</button>
-        <button id="lang-voice-manage" class="btn small" type="button"
-          title="Make, test or delete voices.">Voices…</button>
       </div>
+      <details id="lang-script-box">
+        <summary id="lang-script-summary">Read and correct the script</summary>
+        <p class="hint">Exactly what the narrator will read. Correct it, or paste a whole
+          script of your own; it is kept when you leave the box.</p>
+        <textarea id="lang-script-text" rows="14" spellcheck="true" maxlength="200000"></textarea>
+        <div class="row">
+          <span id="lang-script-note" class="hint"></span>
+        </div>
+        <div class="row">
+          <button id="lang-script-translate" class="btn small" type="button">Translate the script</button>
+          <button id="lang-script-again" class="btn small" type="button"
+            title="Ask the model for every sentence again, over what is here (your corrections too).">Translate the script again</button>
+        </div>
+      </details>
       <div class="row">
         <button id="lang-narrate" class="btn small primary" type="button">Record the narration</button>
       </div>
