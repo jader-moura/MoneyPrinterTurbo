@@ -10,7 +10,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.datastructures import Headers
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
@@ -343,8 +344,74 @@ cors_allowed_origins = parse_cors_allowed_origins(
 )
 configure_browser_access(app, cors_allowed_origins)
 
+class TaskFiles(StaticFiles):
+    """A video's files. Its sound is answered from memory, not from the file.
+
+    A file answered the usual way stays open for as long as the browser takes
+    to fetch it, and a player fetches a narration a piece at a time, for as
+    long as the page is open. On Windows a file that is open cannot be
+    replaced, so recording one narration line again failed with "Access is
+    denied" whenever the editor was playing the narration. Read whole and
+    closed at once, the file is never held; the player keeps what it was
+    given, and asks again when the narration changes.
+    """
+
+    _SOUND = (".mp3", ".wav", ".m4a", ".ogg", ".flac")
+    _LARGEST = 256 * 1024 * 1024
+
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if (
+            not isinstance(response, FileResponse)
+            or not str(full_path).lower().endswith(self._SOUND)
+            or stat_result.st_size > self._LARGEST
+        ):
+            return response
+        try:
+            with open(full_path, "rb") as handle:
+                sound = handle.read()
+        except OSError:
+            return response
+        headers = {
+            name: response.headers[name]
+            for name in ("etag", "last-modified") if name in response.headers
+        }
+        headers["accept-ranges"] = "bytes"
+        asked = Headers(scope=scope).get("range", "")
+        part = _asked_part(asked, len(sound)) if status_code == 200 else None
+        if asked and status_code == 200 and part is None:
+            headers["content-range"] = f"bytes */{len(sound)}"
+            return Response(status_code=416, headers=headers)
+        if part is None:
+            return Response(sound, status_code=status_code, headers=headers,
+                            media_type=response.media_type)
+        first, last = part
+        headers["content-range"] = f"bytes {first}-{last}/{len(sound)}"
+        return Response(sound[first:last + 1], status_code=206, headers=headers,
+                        media_type=response.media_type)
+
+
+def _asked_part(asked: str, size: int):
+    """The first and last byte of a ``Range`` header naming one part, or
+    ``None`` when it names none that exists."""
+    found = re.fullmatch(r"\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*", asked or "")
+    if not found or size <= 0:
+        return None
+    first, last = found.groups()
+    if not first and not last:
+        return None
+    if not first:                       # the last N bytes
+        count = int(last)
+        return (max(0, size - count), size - 1) if count else None
+    begin = int(first)
+    if begin >= size:
+        return None
+    end = min(int(last), size - 1) if last else size - 1
+    return (begin, end) if end >= begin else None
+
+
 task_dir = utils.task_dir()
-app.mount("/tasks", StaticFiles(directory=task_dir, html=True), name="")
+app.mount("/tasks", TaskFiles(directory=task_dir, html=True), name="")
 
 
 class PageFiles(StaticFiles):

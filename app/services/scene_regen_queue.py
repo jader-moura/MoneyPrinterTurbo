@@ -910,14 +910,14 @@ def _run_narration(job: _Job) -> None:
     """Record the line again. It is found by its caption first: a line
     deleted while this one waited has moved its number."""
     global _RUNNING
-    from app.services import narration_retake
+    from app.services import narration_pauses, narration_retake
 
     try:
         job.line = job.index = narration_retake.where(job.task_id, job.line, job.caption)
         made = narration_retake.retake(
             job.task_id, job.line, wait=True, voice_name=job.voice, text=job.text)
         job.added = float(made.get("added") or 0.0)
-    except SceneError as exc:
+    except (SceneError, narration_pauses.PauseError) as exc:
         job.state = FAILED
         job.error = str(exc)
         logger.warning(

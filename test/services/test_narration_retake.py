@@ -15,13 +15,14 @@ What is pinned here:
 """
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from app.services import finishing, narration_pauses, narration_retake, scene_editor
-from app.services import scene_manifest, scene_video, task_artifacts
+from app.services import scene_manifest, scene_regen_queue, scene_video, task_artifacts
 
 from test.services.test_narration_pauses import (  # noqa: F401 - fixtures
     LINES,
@@ -747,3 +748,46 @@ class TestInTheQueue:
         again = scene_regen_queue.enqueue_retake(task_id, 1)
         _work_one()
         assert _job(task_id, again["id"])["state"] == "done"
+
+
+class TestTheNarrationFileIsInUse:
+    """Windows refuses to replace a file another program has open: the editor
+    streaming the narration, a virus scan. The retake failed with "[WinError 5]
+    Access is denied" and left its new file behind."""
+
+    def test_a_brief_hold_is_waited_out(self, tmp_path, monkeypatch):
+        from app.services import narration_pauses as pauses
+        target, partial = tmp_path / "audio.mp3", tmp_path / "audio.mp3.1.part.mp3"
+        target.write_bytes(b"old")
+        partial.write_bytes(b"new")
+        real, tries = os.replace, []
+
+        def held_twice(src, dst):
+            tries.append(src)
+            if len(tries) <= 2:
+                raise PermissionError(5, "Access is denied")
+            real(src, dst)
+
+        monkeypatch.setattr(pauses.os, "replace", held_twice)
+        monkeypatch.setattr("time.sleep", lambda _: None)
+        pauses._swap_in(str(partial), str(target))
+        assert target.read_bytes() == b"new" and not partial.exists()
+        assert len(tries) == 3
+
+    def test_a_hold_that_never_ends_changes_nothing_and_says_why(self, tmp_path, monkeypatch):
+        from app.services import narration_pauses as pauses
+        target, partial = tmp_path / "audio.mp3", tmp_path / "audio.mp3.1.part.mp3"
+        target.write_bytes(b"old")
+        partial.write_bytes(b"new")
+
+        def held(src, dst):
+            raise PermissionError(5, "Access is denied")
+
+        monkeypatch.setattr(pauses.os, "replace", held)
+        with pytest.raises(pauses.PauseError, match="in use"):
+            pauses._swap_in(str(partial), str(target), patience=0)
+        assert target.read_bytes() == b"old" and not partial.exists()
+
+    def test_the_queue_shows_it_as_a_plain_failure(self):
+        source = Path(scene_regen_queue.__file__).read_text(encoding="utf-8")
+        assert "except (SceneError, narration_pauses.PauseError) as exc:" in source

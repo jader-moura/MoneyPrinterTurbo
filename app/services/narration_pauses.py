@@ -148,7 +148,39 @@ def _encode(samples: np.ndarray, rate: int, kbps: int, target: str) -> None:
         raise PauseError(
             "the narration with pauses could not be written: "
             + done.stderr.decode("utf-8", "replace").strip()[-300:])
-    os.replace(partial, target)
+    _swap_in(partial, target)
+
+
+#: How long to keep trying to put a new narration in place while something
+#: else has the old one open, in seconds.
+SWAP_PATIENCE = 15.0
+
+
+def _swap_in(partial: str, target: str, patience: float | None = None) -> None:
+    """Put ``partial`` where ``target`` is. Windows refuses to replace a file
+    another program has open ("Access is denied"): the editor streaming the
+    narration to play it, a virus scan of the new file. Those let go within
+    moments, so it is tried again for a while; if it never lets go, the new
+    file is removed and the old narration stays as it was."""
+    import time
+
+    give_up = time.monotonic() + (SWAP_PATIENCE if patience is None else patience)
+    while True:
+        try:
+            os.replace(partial, target)
+            return
+        except PermissionError:
+            if time.monotonic() >= give_up:
+                break
+            time.sleep(0.5)
+    try:
+        os.remove(partial)
+    except OSError:
+        pass
+    raise PauseError(
+        "the narration file is in use by another program (is it playing in "
+        "the editor or in a player?), so the new recording could not be put "
+        "in its place; nothing was changed. Stop playing it and try again")
 
 
 def quietest(samples: np.ndarray, rate: int, start: float, end: float) -> int:
