@@ -37,6 +37,8 @@ from test.services.test_narration_pauses import (  # noqa: F401 - fixtures
 ROOT = Path(__file__).resolve().parents[2]
 JS = (ROOT / "resource/public/editor/editor.js").read_text(
     encoding="utf-8").replace("\r\n", "\n")
+VOICE_JS = (ROOT / "resource/public/editor/editor-voice.js").read_text(
+    encoding="utf-8").replace("\r\n", "\n")
 
 
 def _recorder(seconds, *, level=9000, said=None, silence=0.5):
@@ -306,11 +308,33 @@ class TestALanguageVersionsOwnVoice:
         assert narration_retake.narrator(task_id)["voice"] == "qwen3:Minha Voz-Male"
         assert narration_retake.narrator(task_id)["server"] == "qwen3"
 
-    def test_a_file_of_ones_own_is_still_refused(self, video):
+    def test_a_file_of_ones_own_has_no_voice_of_its_own(self, video, monkeypatch):
+        """The voice in the video's settings (Kokoro) did not record it, so it
+        is not the one to say a line of it."""
         _, task_id = video
         self._versioned(task_id, recorded=False)
-        with pytest.raises(narration_retake.RetakeError, match="audio file you supplied"):
-            narration_retake.retake(task_id, 1, _recorder(1.0))
+        asked = self._heard(monkeypatch)
+        with pytest.raises(narration_retake.RetakeError, match="choose a narrator"):
+            narration_retake.check(task_id, 1)
+        with pytest.raises(narration_retake.RetakeError, match="choose a narrator"):
+            narration_retake.retake(task_id, 1)
+        assert asked == []
+        told = narration_retake.narrator(task_id)
+        assert told["supplied"] is True and told["voice"] == ""
+
+    def test_a_chosen_narrator_records_a_line_of_a_file_of_ones_own(self, video, monkeypatch):
+        _, task_id = video
+        self._versioned(task_id, recorded=False)
+        asked = self._heard(monkeypatch)
+        narration_retake.check(task_id, 1, voice_name="qwen3:Olivia Test-Female")
+        narration_retake.retake(task_id, 1, voice_name="qwen3:Olivia Test-Female")
+        # Not at the speed of the voice in the settings, which is not its own.
+        narration_retake.retake(task_id, 2, voice_name="en-US-AriaNeural-Female")
+        assert asked == [("qwen3:Olivia Test-Female", 1.0), ("en-US-AriaNeural", 1.0)]
+
+    def test_the_page_asks_for_a_narrator(self):
+        assert "Choose a narrator" in VOICE_JS
+        assert "narratorRefusal()" in JS
 
     def test_another_qwen_narrator_speaks_at_its_own_pace(self, video, monkeypatch):
         _, task_id = video

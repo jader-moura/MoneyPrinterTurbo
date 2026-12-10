@@ -257,8 +257,9 @@ function drawNarratorFields(box) {
         redrawNarrator();
       });
     const voices = [];
-    voices.push(option("",
-      `This video's voice${info.voice ? ` (${narratorLabel(info.voice)})` : ""}`));
+    // A narration that is a file of the user's own has no voice: one is chosen.
+    voices.push(option("", info.supplied ? "Choose a narrator…"
+      : `This video's voice${info.voice ? ` (${narratorLabel(info.voice)})` : ""}`));
     for (const group of narratorPick.groups) {
       const heading = document.createElement("optgroup");
       heading.label = group.label || "";
@@ -286,6 +287,15 @@ function drawNarratorFields(box) {
   }
 }
 
+/** Why no line can be recorded with what is chosen now, or "". */
+function narratorRefusal() {
+  const info = narratorPick.info;
+  return info && info.supplied && !narratorPick.voice
+    ? "This narration is an audio file you supplied, so it has no voice of its "
+      + "own. Choose a narrator above to record with."
+    : "";
+}
+
 /** Several narration lines recorded again, by the video's voice or another.
     `lines` are the line numbers; `sample` is words to read as a sample. One
     line has its own part of the line's panel (editor.js). */
@@ -299,7 +309,7 @@ function drawNarratorGroup(lines, sample) {
   box.appendChild(note);
   drawNarratorFields(box);
 
-  const refusal = retakeRefusal();
+  const refusal = retakeRefusal() || narratorRefusal();
   const row = document.createElement("div");
   row.className = "row";
   const hear = button("Hear this voice", "small", () => hearNarrator(hear, sample));

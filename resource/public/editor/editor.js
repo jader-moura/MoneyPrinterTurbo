@@ -4960,7 +4960,10 @@ function drawLinePanel(line) {
     retakeLine(line, newWords(), narratorPick.voice);
   });
   const lineWaiting = lineJob(line);
-  record.disabled = !!refusal || !!state.busy || !!lineWaiting;
+  // A narration nobody here recorded waits for a narrator to be chosen; its
+  // words can be changed meanwhile.
+  const unvoiced = refusal ? "" : narratorRefusal();
+  record.disabled = !!refusal || !!unvoiced || !!state.busy || !!lineWaiting;
   words.disabled = !!refusal || !!lineWaiting;
   const hear = button("Hear this voice", "small",
     () => hearNarrator(hear, newWords() || given));
@@ -4994,10 +4997,10 @@ function drawLinePanel(line) {
   again.insertBefore(words, again.querySelector(".narrator-fields"));
   again.insertBefore(note, words);
   again.append(extra, row);
-  if (refusal) {
+  if (refusal || unvoiced) {
     const why = document.createElement("p");
     why.className = "hint warn";
-    why.textContent = refusal;
+    why.textContent = refusal || unvoiced;
     again.appendChild(why);
   } else {
     const wait = document.createElement("p");

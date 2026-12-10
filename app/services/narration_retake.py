@@ -456,17 +456,38 @@ def _move_pictures(task_id: str, at: float, by: float) -> Optional[int]:
 # ---------------------------------------------------------------------------
 # Recording one line again
 # ---------------------------------------------------------------------------
+#: Said when a line of a narration no voice recorded is asked for without a
+#: narrator chosen for it.
+_NO_VOICE_OF_ITS_OWN = (
+    "this narration is an audio file you supplied, so it has no voice of its "
+    "own; choose a narrator to record the line with")
+
+
+def _supplied(payload: dict) -> bool:
+    """Whether the narration is a file of the user's own, which no voice here
+    recorded. A language version's narration is a file too, but one a voice
+    recorded in the Languages panel."""
+    from app.services import language_version
+
+    return bool(str((payload.get("params") or {}).get("custom_audio_file") or "").strip()
+                and not language_version.recorded_with(payload))
+
+
 def _own_voice(task_id: str, payload: Optional[dict] = None):
     """The voice the narration was recorded with and its speed:
     ``.voice_name``, ``.voice_rate``. A language version whose narration a
     voice recorded in the Languages panel has that voice, even when it was
-    made before the video's own settings said so."""
+    made before the video's own settings said so. A narration that is a file
+    of the user's own has none: the voice in the video's settings did not
+    record it."""
     from app.services import language_version
 
     payload = scene_manifest.load_raw(task_id) if payload is None else payload
     made = language_version.recorded_with(payload or {})
     if made:
         return SimpleNamespace(voice_name=made["voice"], voice_rate=made["rate"])
+    if _supplied(payload or {}):
+        return SimpleNamespace(voice_name="", voice_rate=1.0)
     params = scene_editor.load_params(task_id)
     return SimpleNamespace(voice_name=str(getattr(params, "voice_name", "") or ""),
                            voice_rate=float(getattr(params, "voice_rate", 1.0) or 1.0))
@@ -543,7 +564,8 @@ def check(task_id: str, index, voice_name: str = "", text: str = "") -> dict:
     scene_video.refuse_while_running()
     payload, _, _, cues, position = _checked(task_id, index, voiced=True)
     if not str(voice_name or _own_voice(task_id, payload).voice_name or "").strip():
-        raise RetakeError("this video has no voice set to record the line with")
+        raise RetakeError(_NO_VOICE_OF_ITS_OWN if _supplied(payload)
+                          else "this video has no voice set to record the line with")
     return {
         "index": position,
         "caption": str(cues[position][1] or ""),
@@ -575,6 +597,8 @@ def narrator(task_id: str) -> dict:
                     for server, label in new_video.TTS_SERVERS],
         "language": str(getattr(params, "video_language", "") or ""),
         "rate": float(own.voice_rate or 1.0),
+        # A file of the user's own: a line needs a narrator chosen for it.
+        "supplied": _supplied(scene_manifest.load_raw(task_id) or {}),
     }
 
 
@@ -626,7 +650,7 @@ def retake(task_id: str, index, record: Optional[Callable[[str, str], bool]] = N
 def _checked(task_id: str, index, *, voiced: bool):
     """What can be refused without opening the recording. Returns
     ``(payload, audio, subtitle, cues, position)``. ``voiced`` refuses a
-    narration no voice recorded."""
+    narration with recordings taken from a video in it."""
     payload = scene_manifest.load_raw(task_id)
     if not payload:
         raise RetakeError(f"there is no video {task_id!r}")
@@ -634,15 +658,6 @@ def _checked(task_id: str, index, *, voiced: bool):
         raise RetakeError(
             "the script was changed and the narration not recorded since, so "
             "the lines no longer match it; re-record the whole narration first")
-    from app.services import language_version
-
-    # A language version's narration is a file too, but one a voice recorded
-    # in the Languages panel: that voice can record a line of it.
-    if voiced and str((payload.get("params") or {}).get("custom_audio_file") or "").strip() \
-            and not language_version.recorded_with(payload):
-        raise RetakeError(
-            "this narration is an audio file you supplied, so there is no "
-            "voice to record one line with")
     if voiced and any(
             isinstance(scene, dict) and scene.get("recording")
             for scene in (payload.get("params") or {}).get("scene_plan") or []):
@@ -736,7 +751,8 @@ def _retake(task_id: str, index, record, voice_name: str = "", new_text: str = "
     if record is None:
         params = _own_voice(task_id, payload)
         if not str(voice_name or params.voice_name or "").strip():
-            raise RetakeError("this video has no voice set to record the line with")
+            raise RetakeError(_NO_VOICE_OF_ITS_OWN if _supplied(payload)
+                              else "this video has no voice set to record the line with")
         record = _record(params, voice_name) if voice_name else _record(params)
 
     take_path = os.path.join(task_dir, f"narration-take.{os.getpid()}.mp3")
