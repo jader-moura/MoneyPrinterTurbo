@@ -48,7 +48,7 @@ import requests
 from loguru import logger
 
 from app.config import config
-from app.services import publish_metadata, scene_manifest
+from app.services import idea_package, publish_metadata, scene_manifest
 from app.utils import utils
 
 SceneError = scene_manifest.SceneError
@@ -898,6 +898,7 @@ def _upload(task_id: str, channel: dict, path: str, body: dict) -> None:
             "warning": warning,
         }
         publish_metadata.add_upload(task_id, entry)
+        idea_package.note_upload(task_id)
         _progress(task_id, status="done", message=warning, **entry)
     except Exception as exc:  # noqa: BLE001 - the thread must say why it ended
         if not isinstance(exc, SceneError):

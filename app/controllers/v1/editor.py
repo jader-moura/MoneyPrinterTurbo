@@ -76,6 +76,7 @@ from app.models.schema import (
     PublishTextRequest,
     PublishThumbnailRequest,
     PublishThumbnailTextRequest,
+    IdeaPackageText,
     YouTubeChannelChoice,
     YouTubeUploadRequest,
     YouTubeVideoRequest,
@@ -106,6 +107,7 @@ from app.services import transition_sound as transition_sound_service
 from app.services import app_settings
 from app.services import direction_items
 from app.services import edit_history
+from app.services import idea_package
 from app.services import direction_preview
 from app.services import language_version
 from app.services import locator_map
@@ -457,7 +459,18 @@ def start_new_video(request: Request, body: NewVideoRequest):
     # A new video draws its pictures; that has to wait for video scenes.
     _handle("", request_id, scene_video.refuse_while_running)
     choices = body.model_dump()
-    task_id = utils.get_uuid()
+    # A video made from a Video Idea Lab package keeps the package, and its
+    # folder is named after the idea.
+    package = None
+    package_text = choices.pop("idea_package", None)
+    try:
+        if package_text:
+            package = idea_package.parse_idea_package(package_text)
+        task_id = idea_package.task_name(package) if package else utils.get_uuid()
+    except idea_package.IdeaPackageError as exc:
+        raise HttpException(
+            task_id=request_id, status_code=400, message=f"{request_id}: {exc}"
+        ) from exc
     try:
         params = new_video.build_params(choices)
         if (choices.get("voice_mode") == new_video.VOICE_UPLOAD
@@ -474,9 +487,88 @@ def start_new_video(request: Request, body: NewVideoRequest):
         stop_at=new_video.stop_stage(params, choices.get("review_prompts")),
         task_id=task_id,
     )
+    if package:
+        idea_package.attach(task_id, package)
     # 开成了才记：没开成的那一次不算"上次用的"。
     new_video.remember(choices, params)
     return response
+
+
+@router.post(
+    "/idea-package",
+    summary="Read a Video Idea Lab package: what the new-video form is filled with",
+)
+def read_idea_package(request: Request, body: IdeaPackageText):
+    """Nothing is made or kept here: the package comes back with the video
+    (``idea_package`` of ``POST /new-video``)."""
+    request_id = base.get_task_id(request)
+    try:
+        package = idea_package.parse_idea_package(body.text)
+        # Pasted or chosen by hand: it joins the list of ideas too.
+        idea_package.keep(package)
+        connected = (
+            youtube_channel.channels()
+            if os.path.isfile(youtube_channel.client_file()) else []
+        )
+        data = idea_package.form_values(
+            package, languages=new_video.LANGUAGES, channels=connected
+        )
+    except (idea_package.IdeaPackageError, scene_editor.SceneError) as exc:
+        raise HttpException(
+            task_id=request_id, status_code=400, message=f"{request_id}: {exc}"
+        ) from exc
+    return utils.get_response(200, data)
+
+
+@router.get("/ideas", summary="The ideas from Video Idea Lab this app has been given")
+def list_ideas(request: Request):
+    """Every package downloaded by Video Idea Lab into the download folder,
+    pasted or chosen by hand. One idea in one language is one entry."""
+    base.get_task_id(request)
+    return utils.get_response(200, idea_package.library())
+
+
+@router.get("/ideas/{key}", summary="The package of one idea of the list")
+def read_idea(request: Request, key: str = Path(..., max_length=80)):
+    request_id = base.get_task_id(request)
+    try:
+        text = idea_package.library_text(key)
+    except idea_package.IdeaPackageError as exc:
+        raise HttpException(
+            task_id=request_id, status_code=404, message=f"{request_id}: {exc}"
+        ) from exc
+    return utils.get_response(200, {"text": text})
+
+
+@router.delete("/ideas/{key}", summary="Take an idea off the list")
+def forget_idea(request: Request, key: str = Path(..., max_length=80)):
+    request_id = base.get_task_id(request)
+    try:
+        idea_package.forget(key)
+    except idea_package.IdeaPackageError as exc:
+        raise HttpException(
+            task_id=request_id, status_code=404, message=f"{request_id}: {exc}"
+        ) from exc
+    return utils.get_response(200, idea_package.library())
+
+
+@router.get(
+    "/tasks/{task_id}/idea/result",
+    summary="What became of the idea this video was made from",
+)
+def read_idea_result(
+    request: Request, task_id: str = Path(..., description="Task ID")
+):
+    """Also written as ``idea-result.json`` in the video's folder."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    try:
+        data = idea_package.write_result(task_id)
+    except idea_package.IdeaPackageError as exc:
+        raise HttpException(
+            task_id=task_id, status_code=400, message=f"{request_id}: {exc}"
+        ) from exc
+    return utils.get_response(200, data)
 
 
 def _remove_quietly(path: str) -> None:

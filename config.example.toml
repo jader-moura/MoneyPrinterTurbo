@@ -837,6 +837,10 @@ upload_post_max_pending_tasks = 10
 # warning about it.
 # youtube_project_audited = false
 
+# Where Video Idea Lab's downloaded packages (*.idea.json) are looked for, to
+# list them under "Import from Idea Lab". Empty: your Downloads folder.
+# idea_lab_folder = ""
+
 # =============================================================================
 # Whisper Subtitles / Whisper 字幕
 # =============================================================================

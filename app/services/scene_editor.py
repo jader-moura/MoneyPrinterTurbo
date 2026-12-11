@@ -47,6 +47,7 @@ from app.models.schema import (
 )
 from app.services import cast, llm, material, picture_shelf, reference_image
 from app.services import edit_history, scene_manifest, scene_plan, task_artifacts, timeline
+from app.services import idea_package
 from app.services import bgm, finishing, transition_sound, voice
 from app.services.utils import ass_subtitles
 from app.utils import subtitle_reader, subtitle_writer
@@ -3164,6 +3165,8 @@ def _library_entry(task_id: str, changed_at: float, endpoint: str) -> dict:
     return {
         "task_id": task_id,
         "subject": subject,
+        # The idea it was imported from (Video Idea Lab), if it was.
+        "idea": idea_package.summary_of(task_id),
         "scenes": len(scenes),
         "narration": round(float(manifest.get("audio_duration") or 0.0), 1),
         "audio_stale": bool(manifest.get("audio_stale")),

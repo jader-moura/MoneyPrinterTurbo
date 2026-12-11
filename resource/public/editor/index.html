@@ -253,6 +253,8 @@
 <section id="publish-panel" class="script-panel" hidden>
   <h2>YouTube</h2>
   <p class="hint" id="publish-shape"></p>
+  <!-- The idea this video was imported from (editor-idea.js). -->
+  <p class="hint" id="publish-idea" hidden></p>
   <p class="hint">Nothing here goes into the video. It is the text and the
     picture you paste into YouTube when you upload, and it is saved with this
     video so you can come back to it.</p>
@@ -264,6 +266,7 @@
   <div class="field">
     <label for="publish-title">Title <span id="publish-title-count" class="count"></span></label>
     <input id="publish-title" type="text" spellcheck="true" autocomplete="off">
+    <div id="publish-title-options" class="idea-options" hidden></div>
   </div>
   <div class="field">
     <label for="publish-description">Description <span id="publish-description-count" class="count"></span></label>
@@ -399,6 +402,11 @@
       <span id="yt-send-note" class="hint"></span>
     </div>
     <div id="yt-sent"></div>
+    <div class="row" id="idea-result-row" hidden>
+      <button id="idea-result" class="btn small"
+        title="What became of this idea (the file, and the upload if there was one), for Video Idea Lab. Also saved as idea-result.json in the video's folder.">Copy result for Idea Lab</button>
+      <span id="idea-result-note" class="hint"></span>
+    </div>
   </div>
 </section>
 
@@ -754,6 +762,16 @@
       <p class="hint">It stops before the final render, so you land in the
         timeline to look at everything first. Whatever you leave alone is how
         you had it last time.</p>
+      <!-- A video planned in Video Idea Lab comes in as one package: copied
+           there, or its .idea.json file (editor-idea.js). -->
+      <div class="idea-row">
+        <button id="idea-import" class="btn small"
+          title="Choose one of the ideas planned in Video Idea Lab; this form is filled from it.">Import from Idea Lab</button>
+        <span id="idea-note" class="hint"></span>
+        <button id="idea-open" class="btn small" hidden>Open that video</button>
+        <button id="idea-forget" class="btn small" hidden
+          title="The form keeps what was filled in, but the new video is no longer tied to the idea.">Unlink</button>
+      </div>
     </div>
     <div class="new-grid">
       <section class="new-col">
@@ -829,6 +847,34 @@
       <span class="spacer"></span>
       <button id="settings-close" class="btn small">Close</button>
       <button id="settings-save" class="btn primary">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- The ideas planned in Video Idea Lab that have reached this computer
+     (editor-idea.js). Above the new-video window, which opened it. -->
+<div id="ideas-modal" class="modal" hidden style="z-index: 80">
+  <div class="modal-box wide">
+    <h2>Ideas <span class="soft">— from Video Idea Lab</span></h2>
+    <div class="ideas-bar">
+      <label class="mini">Channel
+        <select id="ideas-channel"></select>
+      </label>
+      <input id="ideas-search" type="search" placeholder="Search the titles" autocomplete="off">
+      <label class="check"><input id="ideas-hide-made" type="checkbox">
+        Hide the ones already made</label>
+    </div>
+    <div id="ideas-list" class="ideas-list"></div>
+    <p class="hint" id="ideas-where"></p>
+    <div class="modal-foot">
+      <button id="ideas-paste" class="btn small"
+        title="Takes the package Video Idea Lab copied (&quot;Copy everything for my video app&quot;).">Paste the one I copied</button>
+      <button id="ideas-file-open" class="btn small"
+        title="Choose a .idea.json file downloaded from Video Idea Lab.">From a file…</button>
+      <input id="idea-file" type="file" accept=".json,application/json" hidden>
+      <span id="ideas-note" class="hint"></span>
+      <span class="spacer"></span>
+      <button id="ideas-close" class="btn small">Close</button>
     </div>
   </div>
 </div>
@@ -1228,5 +1274,6 @@
 <script src="editor-voices.js"></script>
 <script src="editor.js"></script>
 <script src="editor-youtube.js"></script>
+<script src="editor-idea.js"></script>
 </body>
 </html>

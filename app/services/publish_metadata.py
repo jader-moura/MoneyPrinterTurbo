@@ -38,6 +38,7 @@ from typing import Any
 from loguru import logger
 
 from app.models.schema import VideoAspect
+from app.services import idea_package
 from app.services import llm, material, scene_editor, scene_manifest, task_artifacts
 from app.services import thumbnail_text
 from app.utils import utils
@@ -182,15 +183,29 @@ def describe(task_id: str, endpoint: str = "") -> dict:
                 thumbnail_url = ""
 
     subject, script = _subject_and_script(task_id)
+    # A video imported from Video Idea Lab starts from the title, description
+    # and tags of its package. What is saved here since then wins.
+    package = idea_package.load(task_id)
+    planned = idea_package.publish_defaults(package) if package else {}
+    idea = None
+    if package:
+        idea = {
+            **idea_package.summary(package),
+            "title_options": planned["title_options"],
+            "thumbnail_lines": planned["thumbnail_lines"],
+        }
     return {
         "task_id": task_id,
+        "idea": idea,
         # 这条片子是竖的还是横的，以及它在 YouTube 上是哪一种东西。
         "aspect": aspect,
         "kind": spec["kind"],
         "format_label": spec["label"],
-        "title": str(record.get("title") or ""),
-        "description": str(record.get("description") or ""),
-        "tags": [str(tag) for tag in record.get("tags") or []],
+        "title": str(record.get("title") or planned.get("title") or ""),
+        "description": str(
+            record.get("description") or planned.get("description") or ""
+        ),
+        "tags": [str(tag) for tag in record.get("tags") or planned.get("tags") or []],
         "thumbnail_prompt": str(record.get("thumbnail_prompt") or ""),
         "thumbnail": thumbnail_name,
         "thumbnail_url": thumbnail_url,

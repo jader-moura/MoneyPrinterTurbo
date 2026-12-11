@@ -2455,6 +2455,8 @@ function newVideoChoices() {
   // The YouTube channel the video is for (editor-youtube.js fills the list).
   const channel = el("new-channel").value;
   if (channel) choices.youtube_channel_id = channel;
+  // The Video Idea Lab package the form was filled from (editor-idea.js).
+  if (fresh.idea) choices.idea_package = fresh.idea;
   return choices;
 }
 
@@ -2521,6 +2523,7 @@ async function createNewVideo() {
     Object.assign(fresh.values, {
       confirm_charge: false, local_materials: [], custom_audio: "", video_terms: "",
     });
+    if (fresh.idea) forgetIdea(true);
     watchCreation(taskId, choices.video_subject);
   } catch (error) {
     newVideoProblem(String(error.message || error));
@@ -8978,6 +8981,15 @@ function libraryCard(row) {
   title.textContent = row.subject || row.task_id;
   body.appendChild(title);
 
+  // Imported from Video Idea Lab: which idea, for which channel.
+  if (row.idea && (row.idea.title || row.idea.channel)) {
+    const idea = document.createElement("div");
+    idea.className = "meta";
+    idea.textContent = "Idea: " + [row.idea.title, row.idea.channel, row.idea.language]
+      .filter(Boolean).join(" · ");
+    body.appendChild(idea);
+  }
+
   const meta = document.createElement("div");
   meta.className = "meta";
   const bits = [`${row.scenes} scene${row.scenes === 1 ? "" : "s"}`];
@@ -9349,6 +9361,7 @@ function describeShape(data) {
 
 function fillPublishPanel(data) {
   publish = data || {};
+  drawPublishIdea(publish);
   ui.publishShape.textContent = publish.aspect ? describeShape(publish) : "";
   ui.publishTitle.value = publish.title || "";
   ui.publishDescription.value = publish.description || "";

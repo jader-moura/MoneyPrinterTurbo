@@ -1019,6 +1019,9 @@ class NewVideoRequest(BaseModel):
     video_language: Optional[str] = Field(default=None, max_length=20)
     #: The YouTube channel this video is for (``youtube_channel``); "" for none.
     youtube_channel_id: Optional[str] = Field(default=None, max_length=64)
+    #: The package from Video Idea Lab this video is made from, as its JSON
+    #: text (``idea_package``). Kept with the video; not a setting.
+    idea_package: Optional[str] = Field(default=None, max_length=2_000_000)
     paragraph_number: Optional[int] = Field(default=None, ge=1, le=10)
     video_script_prompt: Optional[str] = Field(default=None, max_length=2000)
     custom_system_prompt: Optional[str] = Field(default=None, max_length=8000)
@@ -1428,6 +1431,13 @@ class PublishTextRequest(BaseModel):
     """
 
     language: Optional[str] = Field(default="auto", max_length=64)
+
+
+class IdeaPackageText(BaseModel):
+    """A package from Video Idea Lab, as the text that was copied or the
+    contents of its ``.idea.json`` file."""
+
+    text: str = Field(..., max_length=2_000_000)
 
 
 class YouTubeChannelChoice(BaseModel):
