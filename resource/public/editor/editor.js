@@ -2452,6 +2452,9 @@ function newVideoChoices() {
       choices[field.name] = value;
     }
   }
+  // The YouTube channel the video is for (editor-youtube.js fills the list).
+  const channel = el("new-channel").value;
+  if (channel) choices.youtube_channel_id = channel;
   return choices;
 }
 

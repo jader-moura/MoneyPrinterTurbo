@@ -2992,3 +2992,31 @@ canvas.wave {
 .lang-voice .mini { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .lang-voice select { max-width: 200px; }
 .lang-voice .hint { margin: 0; }
+
+/* ---------- the Channels window (editor-youtube.js) ---------- */
+.channels-grid { display: grid; grid-template-columns: 300px 1fr; gap: 18px; }
+.channels-col {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  max-height: 62vh; overflow-y: auto;
+}
+.channels-col .new-step { margin: 0; }
+.channels-col .hint { margin: 0; }
+.channel-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px;
+  border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+  margin-bottom: 6px;
+}
+.channel-row:hover, .channel-row.current { border-color: var(--accent); }
+.channel-row.current { background: var(--panel-2); }
+.channel-row img { width: 36px; height: 36px; border-radius: 50%; flex: 0 0 auto; }
+.channel-row .name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.channel-row .name small { display: block; color: var(--muted); }
+.yt-video { border-top: 1px solid var(--line); padding: 8px 0; }
+.yt-video .head { display: flex; align-items: center; gap: 10px; }
+.yt-video .head img {
+  width: 96px; height: 54px; object-fit: cover; border-radius: 4px; flex: 0 0 auto;
+}
+.yt-video .head .what { flex: 1 1 auto; min-width: 0; }
+.yt-video .head .what .hint { margin: 2px 0 0; }
+.yt-video .field { margin-top: 8px; }
+.yt-video .row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }

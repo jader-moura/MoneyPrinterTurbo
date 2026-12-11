@@ -991,6 +991,17 @@ def build_params(choices: Mapping) -> TaskVideoRequest:
         )
     params["finish_look"] = look
 
+    # The YouTube channel the video is for. Kept with the video, never a
+    # saved setting: the next video may well be for another channel.
+    channel = str(chosen.get("youtube_channel_id") or "").strip()
+    if channel:
+        from app.services import youtube_channel
+
+        if channel not in {row["id"] for row in youtube_channel.channels()}:
+            raise NewVideoError(
+                "that YouTube channel is not connected on this computer")
+    params["youtube_channel_id"] = channel
+
     try:
         return TaskVideoRequest.model_validate(params)
     except ValidationError as exc:

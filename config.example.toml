@@ -823,6 +823,20 @@ upload_post_youtube_made_for_kids = false
 # Cross-post jobs run in the current process and are not resumed after restart.
 upload_post_max_pending_tasks = 10
 
+# Your own YouTube channels, straight through YouTube's API (the editor's
+# YouTube panel: connect channels, send a finished video, correct what is on
+# a channel). It needs the client_secret.json of a Desktop OAuth client of a
+# Google Cloud project of yours with the YouTube Data API v3 enabled. By
+# default it is looked for in storage/youtube/client_secret.json.
+# youtube_client_secret_file = ""
+# The category a video is sent with (22 = People & Blogs, 27 = Education,
+# 24 = Entertainment, 25 = News & Politics).
+# youtube_category_id = "22"
+# Until YouTube has audited the Cloud project, every video sent through it is
+# locked as private. Set this to true after the audit to stop the panel
+# warning about it.
+# youtube_project_audited = false
+
 # =============================================================================
 # Whisper Subtitles / Whisper 字幕
 # =============================================================================

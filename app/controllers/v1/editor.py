@@ -76,6 +76,9 @@ from app.models.schema import (
     PublishTextRequest,
     PublishThumbnailRequest,
     PublishThumbnailTextRequest,
+    YouTubeChannelChoice,
+    YouTubeUploadRequest,
+    YouTubeVideoRequest,
     ScenePromptSuggestRequest,
     ScenePromptSuggestResponse,
     SceneListResponse,
@@ -111,6 +114,7 @@ from app.services import narration_pauses
 from app.services import narration_retake
 from app.services import title_cards
 from app.services import waveform
+from app.services import youtube_channel
 from app.services import new_video
 from app.services import qwen3_tts
 from app.services import picture_shelf
@@ -1073,6 +1077,142 @@ def download_publish_thumbnail(
         media_type="image/png",
         filename=f"thumbnail-{task_id}.png",
     )
+
+
+# ---------------------------------------------------------------------------
+# The user's own YouTube channels (``youtube_channel``): sign in, send the
+# finished video, and see and correct what is on a channel. Like the routes
+# above, none of these is refused while the task is busy: nothing here is
+# read by the renderer.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/youtube", summary="The connected YouTube channels")
+def read_youtube(request: Request, task_id: str = Query("", max_length=80)):
+    """The channels, the sign-in in progress and, with ``task_id``, where
+    that video has been sent and the upload in progress."""
+    request_id = base.get_task_id(request)
+    if task_id:
+        _require_task(task_id, request_id)
+    data = _handle(task_id, request_id, lambda: youtube_channel.describe(task_id))
+    return utils.get_response(200, data)
+
+
+@router.post("/youtube/signin", summary="Connect a YouTube channel")
+def youtube_signin(request: Request):
+    """Where to send the user to sign in at Google. The channel appears in
+    ``GET /youtube`` once they come back."""
+    request_id = base.get_task_id(request)
+    data = _handle("", request_id, youtube_channel.begin_signin)
+    return utils.get_response(200, data)
+
+
+@router.delete("/youtube/signin", summary="Stop waiting for a sign-in")
+def youtube_cancel_signin(request: Request):
+    base.get_task_id(request)
+    return utils.get_response(200, youtube_channel.cancel_signin())
+
+
+@router.delete(
+    "/youtube/channels/{channel_id}", summary="Disconnect a YouTube channel"
+)
+def youtube_disconnect(
+    request: Request, channel_id: str = Path(..., max_length=64)
+):
+    request_id = base.get_task_id(request)
+    data = _handle(
+        "", request_id, lambda: youtube_channel.remove_channel(channel_id)
+    )
+    return utils.get_response(200, {"channels": data})
+
+
+@router.get(
+    "/youtube/channels/{channel_id}/videos",
+    summary="The videos on a channel, newest first",
+)
+def youtube_videos(
+    request: Request,
+    channel_id: str = Path(..., max_length=64),
+    page: str = Query("", max_length=200),
+):
+    request_id = base.get_task_id(request)
+    data = _handle(
+        "", request_id, lambda: youtube_channel.videos(channel_id, page)
+    )
+    return utils.get_response(200, data)
+
+
+@router.put(
+    "/youtube/channels/{channel_id}/videos/{video_id}",
+    summary="Correct a video that is on a channel",
+)
+def youtube_update_video(
+    request: Request,
+    body: YouTubeVideoRequest,
+    channel_id: str = Path(..., max_length=64),
+    video_id: str = Path(..., max_length=32),
+):
+    request_id = base.get_task_id(request)
+    data = _handle(
+        "",
+        request_id,
+        lambda: youtube_channel.update_video(
+            channel_id,
+            video_id,
+            title=body.title,
+            description=body.description,
+            tags=body.tags,
+            privacy=body.privacy,
+            publish_at=body.publish_at,
+        ),
+    )
+    return utils.get_response(200, data)
+
+
+@router.put(
+    "/tasks/{task_id}/publish/channel",
+    summary="Say which YouTube channel this video is for",
+)
+def youtube_choose_channel(
+    request: Request,
+    body: YouTubeChannelChoice,
+    task_id: str = Path(..., description="Task ID"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(
+        task_id,
+        request_id,
+        lambda: youtube_channel.choose_channel(task_id, body.channel_id),
+    )
+    return utils.get_response(200, data)
+
+
+@router.post(
+    "/tasks/{task_id}/publish/upload",
+    summary="Send the finished video to a YouTube channel",
+)
+def youtube_upload(
+    request: Request,
+    body: YouTubeUploadRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    """Starts the upload and returns; ``GET /youtube?task_id=`` follows it."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    data = _handle(
+        task_id,
+        request_id,
+        lambda: youtube_channel.start_upload(
+            task_id,
+            body.channel_id,
+            privacy=body.privacy,
+            publish_at=body.publish_at,
+            made_for_kids=body.made_for_kids,
+            synthetic=body.synthetic,
+        ),
+    )
+    return utils.get_response(200, data)
 
 
 @router.get("/library", summary="Every task on disk, newest first")

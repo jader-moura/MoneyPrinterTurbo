@@ -144,6 +144,9 @@ class VideoParams(BaseModel):
 
     video_subject: str
     video_script: str = ""  # Script used to generate the video
+    # The YouTube channel the video is for, chosen when it was started
+    # (``youtube_channel``). Nothing in the pipeline reads it.
+    youtube_channel_id: Optional[str] = ""
     video_terms: Optional[str | List[str]] = None  # Keywords used to generate the video
     video_aspect: Optional[VideoAspect] = VideoAspect.portrait
     video_fit_mode: VideoFitMode = VideoFitMode.cover
@@ -1014,6 +1017,8 @@ class NewVideoRequest(BaseModel):
     video_terms: Optional[str] = Field(default=None, max_length=4000)
     scene_plan: Optional[str] = Field(default=None, max_length=400000)
     video_language: Optional[str] = Field(default=None, max_length=20)
+    #: The YouTube channel this video is for (``youtube_channel``); "" for none.
+    youtube_channel_id: Optional[str] = Field(default=None, max_length=64)
     paragraph_number: Optional[int] = Field(default=None, ge=1, le=10)
     video_script_prompt: Optional[str] = Field(default=None, max_length=2000)
     custom_system_prompt: Optional[str] = Field(default=None, max_length=8000)
@@ -1423,6 +1428,36 @@ class PublishTextRequest(BaseModel):
     """
 
     language: Optional[str] = Field(default="auto", max_length=64)
+
+
+class YouTubeChannelChoice(BaseModel):
+    """The channel a video is for; "" for none."""
+
+    channel_id: str = Field(default="", max_length=64)
+
+
+class YouTubeUploadRequest(BaseModel):
+    """Send the finished video to one of the user's channels. The title,
+    description, tags and thumbnail are the ones kept with the video."""
+
+    #: Left out: the channel chosen for the video.
+    channel_id: str = Field(default="", max_length=64)
+    privacy: Optional[str] = Field(default="private", max_length=16)
+    #: A time to publish at. The video is private until then.
+    publish_at: Optional[str] = Field(default=None, max_length=40)
+    made_for_kids: bool = False
+    #: Tell YouTube the video has realistic altered or AI-made content.
+    synthetic: bool = False
+
+
+class YouTubeVideoRequest(BaseModel):
+    """Correct a video that is on a channel. Only what is given changes."""
+
+    title: Optional[str] = None
+    description: Optional[str] = None
+    tags: Union[List[str], str, None] = None
+    privacy: Optional[str] = Field(default=None, max_length=16)
+    publish_at: Optional[str] = Field(default=None, max_length=40)
 
 
 class LanguageWording(BaseModel):

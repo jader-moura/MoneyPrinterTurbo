@@ -75,6 +75,42 @@ def _save(task_id: str, record: dict) -> dict:
     return record
 
 
+def uploads(task_id: str) -> list[dict]:
+    """Where this video has been sent from here, oldest first."""
+    stored = _record(task_id).get("uploads")
+    return [dict(entry) for entry in stored if isinstance(entry, dict)] if isinstance(
+        stored, list
+    ) else []
+
+
+def add_upload(task_id: str, entry: dict) -> list[dict]:
+    """Note that this video went up (``youtube_channel`` calls this)."""
+    record = _record(task_id)
+    record["uploads"] = uploads(task_id) + [dict(entry)]
+    _save(task_id, record)
+    return record["uploads"]
+
+
+def channel(task_id: str) -> str:
+    """The YouTube channel this video is for: the one chosen in the panel,
+    or else the one chosen when the video was started. "" for none."""
+    record = _record(task_id)
+    if "channel_id" in record:
+        return str(record.get("channel_id") or "")
+    try:
+        params = scene_editor.load_params(task_id)
+    except SceneError:
+        return ""
+    return str(getattr(params, "youtube_channel_id", "") or "")
+
+
+def set_channel(task_id: str, channel_id: str) -> str:
+    record = _record(task_id)
+    record["channel_id"] = str(channel_id or "")
+    _save(task_id, record)
+    return record["channel_id"]
+
+
 def aspect_of(task_id: str) -> str:
     """这条片子的画幅，按出片时存下来的参数算。
 
