@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground</title>
+<link rel="stylesheet" href="playground.css">
+</head>
+<body>
+<!-- A chat that draws pictures: try a prompt, a picture style or several
+     models on the same words, and change a picture with a follow-up message.
+     Nothing here belongs to a video (playground.js, services/playground.py). -->
+<header class="bar">
+  <span class="brand">Playground</span>
+  <span class="soft">try prompts, styles and models before they go into a video</span>
+  <span class="spacer"></span>
+  <a class="btn" href="../editor/">Timeline editor</a>
+</header>
+
+<div class="shell">
+  <aside class="chats">
+    <button id="chat-new" class="btn primary">+ New chat</button>
+    <div id="chat-list" class="chat-list"></div>
+  </aside>
+
+  <main class="talk">
+    <div id="messages" class="messages">
+      <div id="down" class="empty" hidden>
+        <h2>The playground is not running yet</h2>
+        <p id="down-text"></p>
+        <button type="button" id="down-retry" class="btn primary">Try again</button>
+      </div>
+      <div id="empty" class="empty">
+        <h2>Draw something</h2>
+        <p>Write what the picture should show and send it. Tick two models to
+          see the same words drawn by both. Use <b>Change this</b> under a
+          picture, then write what to change.</p>
+      </div>
+    </div>
+
+    <form id="composer" class="composer">
+      <div id="source" class="source" hidden>
+        <img id="source-thumb" alt="">
+        <span id="source-text" class="hint"></span>
+        <button type="button" id="source-drop" class="btn small">Draw from words instead</button>
+      </div>
+      <textarea id="prompt" rows="3" spellcheck="true"
+        placeholder="What should the picture show? Enter sends, Shift+Enter makes a new line."></textarea>
+      <div class="controls">
+        <div class="group">
+          <span class="label">Models</span>
+          <div id="models" class="chips"></div>
+        </div>
+        <div class="group">
+          <span class="label">Format</span>
+          <div id="aspects" class="seg"></div>
+        </div>
+        <span class="spacer"></span>
+        <input id="upload" type="file" accept="image/*" hidden>
+        <button type="button" id="upload-open" class="btn"
+          title="Change a picture of your own: choose it, then write what to change.">Use my picture…</button>
+        <button type="submit" id="send" class="btn primary">Draw</button>
+      </div>
+      <div class="group" id="style-group">
+        <span class="label">Picture style</span>
+        <div id="styles" class="styles"></div>
+      </div>
+      <textarea id="own-style" rows="2" hidden spellcheck="true"
+        placeholder="Your own style. Put {term} where the prompt goes, e.g. {term}, watercolour on rough paper, soft edges"></textarea>
+      <p id="style-shown" class="hint"></p>
+      <label id="charge" class="check warn" hidden>
+        <input id="charge-ok" type="checkbox">
+        <span id="charge-text"></span>
+      </label>
+      <p id="server-note" class="hint warn" hidden></p>
+      <p id="note" class="hint"></p>
+    </form>
+  </main>
+</div>
+
+<div id="viewer" class="viewer" hidden>
+  <img id="viewer-img" alt="">
+</div>
+
+<script src="playground.js"></script>
+</body>
+</html>
