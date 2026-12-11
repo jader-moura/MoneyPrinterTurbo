@@ -1096,6 +1096,13 @@ def regenerate_material(
             scene_manifest.material_key(new_path)
         ):
             scene_manifest.remember_material(scene)
+            # "Animate this picture" was said of the picture that has just
+            # been replaced. The new one has not been looked at yet, so the
+            # scene is a still picture again until it is marked again. A
+            # video asked for from the prompt does not use the picture, and
+            # stays marked.
+            if scene.get("animate") == "image":
+                scene.pop("animate", None)
         if image_style is not None:
             if style:
                 scene["image_style"] = style
