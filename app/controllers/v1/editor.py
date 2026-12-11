@@ -77,6 +77,8 @@ from app.models.schema import (
     PublishThumbnailRequest,
     PublishThumbnailTextRequest,
     IdeaPackageText,
+    IdeaPutRequest,
+    IdeaSyncRequest,
     YouTubeChannelChoice,
     YouTubeUploadRequest,
     YouTubeVideoRequest,
@@ -526,6 +528,31 @@ def list_ideas(request: Request):
     pasted or chosen by hand. One idea in one language is one entry."""
     base.get_task_id(request)
     return utils.get_response(200, idea_package.library())
+
+
+@router.post("/ideas/sync", summary="Video Idea Lab says which ideas it has")
+def sync_ideas(request: Request, body: IdeaSyncRequest):
+    """Answers with the ideas to send (``PUT /ideas``)."""
+    base.get_task_id(request)
+    return utils.get_response(200, idea_package.sync(body.ideas, body.complete))
+
+
+@router.put("/ideas", summary="Video Idea Lab sends one idea")
+def put_idea(request: Request, body: IdeaPutRequest):
+    request_id = base.get_task_id(request)
+    try:
+        key = idea_package.put(body.package, body.stamp)
+    except idea_package.IdeaPackageError as exc:
+        raise HttpException(
+            task_id=request_id, status_code=400, message=f"{request_id}: {exc}"
+        ) from exc
+    return utils.get_response(200, {"key": key})
+
+
+@router.get("/ideas/results", summary="What became of the ideas videos were made from")
+def idea_results(request: Request):
+    base.get_task_id(request)
+    return utils.get_response(200, {"results": idea_package.results()})
 
 
 @router.get("/ideas/{key}", summary="The package of one idea of the list")

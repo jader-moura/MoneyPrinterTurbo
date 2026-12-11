@@ -623,3 +623,104 @@ def forget(key: str) -> None:
     """Take an idea off the list. Videos made from it keep their package."""
     library_text(key)  # checks the key
     os.remove(os.path.join(_library_dir(), f"{key}.idea.json"))
+    stamps = _stamps()
+    if stamps.pop(key, None) is not None:
+        _save_stamps(stamps)
+
+
+# ---------------------------------------------------------------------------
+# kept in step by Video Idea Lab itself
+# ---------------------------------------------------------------------------
+#
+# Opened in the Claude desktop app, Video Idea Lab can call this app (through
+# the local MCP server, ``tools/idea_lab_mcp.py``). It then keeps the list
+# above in step by itself: it says which ideas it has and how fresh each is
+# (``sync``), is told which ones this app lacks or holds an older copy of,
+# and sends those (``put``). An idea deleted there leaves the list here.
+# ``stamps.json`` remembers what was sent this way and how fresh it was, so
+# ideas brought in by hand are never removed by a sync.
+
+
+def _stamps_file() -> str:
+    return os.path.join(_library_dir(), "stamps.json")
+
+
+def _stamps() -> dict:
+    try:
+        with open(_stamps_file(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_stamps(stamps: Mapping) -> None:
+    temporary = f"{_stamps_file()}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(stamps, handle, indent=2)
+    os.replace(temporary, _stamps_file())
+
+
+def put(package: Any, stamp: Any = "") -> str:
+    """Take one idea from Video Idea Lab: its package, and how fresh Video
+    Idea Lab says it is. What it sends replaces what is kept."""
+    package = parse_idea_package(package)
+    key = _key(package)
+    path = os.path.join(_library_dir(), f"{key}.idea.json")
+    temporary = f"{path}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(package, handle, ensure_ascii=False, indent=2)
+    os.replace(temporary, path)
+    stamps = _stamps()
+    stamps[key] = str(stamp or "")
+    _save_stamps(stamps)
+    return key
+
+
+def sync(ideas: Any, complete: bool = False) -> dict:
+    """Video Idea Lab says what it has: ``[{id, language, stamp}]``. Returns
+    the ones to send (not kept here, or kept with another stamp). With
+    ``complete`` (the list is everything it has), ideas it sent before and
+    no longer has are taken off the list."""
+    stamps = _stamps()
+    folder = _library_dir()
+    seen, wanted = set(), []
+    for entry in ideas if isinstance(ideas, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            key = _key_of(entry.get("id"), entry.get("language"))
+        except IdeaPackageError:
+            continue
+        seen.add(key)
+        kept = os.path.isfile(os.path.join(folder, f"{key}.idea.json"))
+        if not kept or stamps.get(key) != str(entry.get("stamp") or ""):
+            wanted.append({"id": entry["id"], "language": _text(entry.get("language"))})
+    removed = 0
+    if complete:
+        for key in [key for key in stamps if key not in seen]:
+            try:
+                os.remove(os.path.join(folder, f"{key}.idea.json"))
+            except OSError:
+                pass
+            del stamps[key]
+            removed += 1
+        if removed:
+            _save_stamps(stamps)
+    return {"wanted": wanted, "removed": removed, "kept": len(seen) - len(wanted)}
+
+
+def results() -> list[dict]:
+    """What became of every idea on the list that a video was made from."""
+    answer = []
+    for row in library()["ideas"]:
+        videos = []
+        for task_id in row["made"]:
+            try:
+                videos.append({"taskId": task_id, "rendered": True, **result(task_id)})
+            except IdeaPackageError:
+                videos.append({"taskId": task_id, "rendered": False})
+        if videos:
+            answer.append({"ideaId": row["id"], "language": row["language"],
+                           "videos": videos})
+    return answer

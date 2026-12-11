@@ -1440,6 +1440,20 @@ class IdeaPackageText(BaseModel):
     text: str = Field(..., max_length=2_000_000)
 
 
+class IdeaSyncRequest(BaseModel):
+    """What Video Idea Lab has: ``[{id, language, stamp}]``."""
+
+    ideas: List[dict] = Field(default_factory=list, max_length=5000)
+    complete: bool = False
+
+
+class IdeaPutRequest(BaseModel):
+    """One idea sent by Video Idea Lab: its package and how fresh it is."""
+
+    package: dict
+    stamp: Optional[str] = Field(default="", max_length=64)
+
+
 class YouTubeChannelChoice(BaseModel):
     """The channel a video is for; "" for none."""
 

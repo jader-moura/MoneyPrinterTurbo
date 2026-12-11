@@ -361,3 +361,45 @@ class TestTheList:
         monkeypatch.setattr(ideas, "inbox_dir", lambda: str(shelf / "gone"))
         assert ideas.library()["ideas"] == []
 
+
+class TestKeptInStepByIdeaLab:
+    INDEX = [{"id": "jg41f5h5ock0sx7t8vo3", "language": "English", "stamp": 5}]
+
+    def test_what_is_not_here_is_asked_for_then_kept(self, shelf):
+        assert ideas.sync(self.INDEX)["wanted"] == [
+            {"id": "jg41f5h5ock0sx7t8vo3", "language": "English"}
+        ]
+        ideas.put(full(), 5)
+        assert ideas.sync(self.INDEX) == {"wanted": [], "removed": 0, "kept": 1}
+        assert len(ideas.library()["ideas"]) == 1
+
+    def test_an_idea_changed_there_is_asked_for_again(self, shelf):
+        ideas.put(full(), 5)
+        changed = [{**self.INDEX[0], "stamp": 6}]
+        assert len(ideas.sync(changed)["wanted"]) == 1
+        newer = full()
+        newer["video"]["subject"] = "Changed"
+        key = ideas.put(newer, 6)
+        assert json.loads(ideas.library_text(key))["video"]["subject"] == "Changed"
+
+    def test_an_idea_deleted_there_leaves_but_one_brought_by_hand_stays(self, shelf):
+        ideas.put(full(), 5)
+        ideas.keep(other("byhand0001", "By hand", "Murok Tales"))
+        assert ideas.sync([], complete=False)["removed"] == 0
+        assert ideas.sync([], complete=True)["removed"] == 1
+        assert [row["id"] for row in ideas.library()["ideas"]] == ["byhand0001"]
+
+    def test_an_entry_with_a_bad_id_is_passed_over(self, shelf):
+        assert ideas.sync([{"id": "../x", "language": "English"}, "junk"])["wanted"] == []
+        with pytest.raises(ideas.IdeaPackageError):
+            ideas.put({"kind": "nope"})
+
+    def test_results_list_the_videos_made(self, shelf):
+        ideas.put(full(), 5)
+        assert ideas.results() == []
+        name = ideas.task_name(full())
+        ideas.attach(name, full())
+        assert ideas.results() == [{
+            "ideaId": "jg41f5h5ock0sx7t8vo3", "language": "English",
+            "videos": [{"taskId": name, "rendered": False}],
+        }]
