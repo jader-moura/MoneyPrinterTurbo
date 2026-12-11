@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -44,6 +45,8 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE))
+import takes  # noqa: E402 - beside this file
 VOICES = Path(os.environ.get("QWEN3_TTS_VOICES") or HERE / "voices")
 DRAFTS = HERE / "outputs" / "drafts"
 BASE_MODEL = os.environ.get("QWEN3_TTS_BASE_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-Base")
@@ -183,7 +186,8 @@ def _decode(path: Path) -> np.ndarray:
     return audio
 
 
-def _transcribe(audio: np.ndarray, language: str = "") -> tuple[list, str]:
+def _transcribe(audio: np.ndarray, language: str = "",
+                heard_at: int = SAMPLE_RATE) -> tuple[list, str]:
     """Whisper's segments (start, end, text) and the language it heard (or
     was told: ``pt`` from ``pt-BR``). On the processor: the graphics card is
     kept for Qwen."""
@@ -191,7 +195,7 @@ def _transcribe(audio: np.ndarray, language: str = "") -> tuple[list, str]:
     from faster_whisper import WhisperModel
 
     whisper = WhisperModel("small", device="cpu", compute_type="int8")
-    at16k = librosa.resample(audio, orig_sr=SAMPLE_RATE, target_sr=16000)
+    at16k = librosa.resample(audio, orig_sr=heard_at, target_sr=16000)
     hint = (language or "").split("-")[0].lower() or None
     segments, info = whisper.transcribe(at16k, language=hint)
     return [(s.start, s.end, s.text.strip()) for s in segments], info.language
@@ -258,14 +262,34 @@ def speech(body: Speech):
     with _gpu:
         model = _load("base")
         started = time.monotonic()
-        wavs, sr = model.generate_voice_clone(
-            text=body.input.strip(), language=language,
-            voice_clone_prompt=_prompt(model, voice),
-        )
-        print(f"{voice}: {len(wavs[0]) / sr:.1f}s of audio in "
+        text = takes.as_a_sentence(body.input)
+        prompt = _prompt(model, voice)
+        rate = {"sr": SAMPLE_RATE}
+
+        def make(attempt):
+            # Made again, it is given the text whole rather than a piece at
+            # a time: that way the model did not repeat itself, measured.
+            wavs, sr = model.generate_voice_clone(
+                text=text, language=language, voice_clone_prompt=prompt,
+                max_new_tokens=takes.most_frames(text),
+                non_streaming_mode=attempt > 1,
+            )
+            rate["sr"] = sr
+            return wavs[0], len(wavs[0]) / sr
+
+        def hear(recording):
+            segments, _ = _transcribe(
+                np.asarray(recording, dtype=np.float32),
+                takes.HEARD_AS.get(language, ""), heard_at=rate["sr"])
+            return " ".join(said for _, _, said in segments)
+
+        # The model sometimes repeats a word or never stops; see ``takes``.
+        audio = takes.best_take(
+            text, make, hear, note=lambda said: print(f"{voice}: {said}", flush=True))
+        print(f"{voice}: {len(audio) / rate['sr']:.1f}s of audio in "
               f"{time.monotonic() - started:.1f}s", flush=True)
     media = "audio/mpeg" if fmt == "mp3" else "audio/wav"
-    return Response(_encode(wavs[0], sr, body.speed, fmt), media_type=media)
+    return Response(_encode(audio, rate["sr"], body.speed, fmt), media_type=media)
 
 
 def _locale(value: str) -> str:
