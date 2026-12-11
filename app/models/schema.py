@@ -961,6 +961,23 @@ class SceneCastRequest(BaseModel):
     cast: List[str] = Field(default_factory=list, max_length=12)
 
 
+class CastProposal(BaseModel):
+    """One thing the check of the scenes proposed: this member, in this scene."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scene: str = Field(..., max_length=80)
+    member: str = Field(..., max_length=40)
+
+
+class CastProposalsRequest(BaseModel):
+    """Which proposals to accept or to dismiss. Left out: all of them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proposals: Optional[List[CastProposal]] = Field(default=None, max_length=2000)
+
+
 class ScenePromptSuggestRequest(BaseModel):
     """用一句短话，让模型把这一段的画面提示词写完整。
 

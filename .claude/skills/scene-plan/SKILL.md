@@ -87,8 +87,9 @@ the real sound heard at some moments, add `"recording": {"url": ...}` next to
 "A narrated video with the recording inside it" below.
 
 **The cast.** When people, places or things come back in several scenes, add
-`"cast"` next to `"subject"` and `"cast": [ids]` on the scenes that show them,
-so they look the same in every picture; see "Naming the cast" below.
+`"cast"` next to `"subject"` and name them in the prompts of the scenes that
+show them (`@maria`), so they look the same in every picture; see "Naming the
+cast" below.
 
 ## Dividing the narration
 
@@ -143,7 +144,9 @@ else. Write every prompt to stand alone.
    moves to another year, use that year for those scenes only.
 5. **Describe a recurring person in full every time** (age, build, hair,
    clothing), in the same words. Never write "the same man" or "as before";
-   the model has never seen the other pictures.
+   the model has never seen the other pictures. Somebody in the **cast** is
+   the exception: name them (`@maria`) and do not describe them; see "Naming
+   the cast" below.
 6. **No written text in the picture.** The image model cannot spell. No
    newspaper front pages, signs, name plates, certificates, calendars, maps
    with place names, or screens showing text. For a headline or a document,
@@ -199,8 +202,7 @@ viewer should see as they really were, use a photo scene instead.
   ],
   "scenes": [
     {"narration": "Maria opened the shop at seven, as always.",
-     "prompt": "A woman in her thirties with a short black bob and round glasses, in a green raincoat, unlocking the door of a narrow 1950s clock shop in Lisbon at dawn",
-     "cast": ["maria", "shop"]},
+     "prompt": "@maria unlocking the glass door of @shop from the street at dawn, keys in hand, breath showing in the cold"},
     {"narration": "Nobody came that morning.",
      "prompt": "An empty cobbled street in 1950s Lisbon in grey morning light"}
   ]
@@ -218,15 +220,35 @@ viewer should see as they really were, use a photo scene instead.
   people" either: whatever the look names is drawn into the place's picture,
   and then into every scene drawn with it. The scene prompts put people in it.
   A thing: shape, colours, materials. This is what their picture is drawn from.
-- On a scene, `cast` lists who and what its **picture shows**, at most three,
-  most important first. Not who the narration mentions: "she never forgave
-  him" over a picture of an empty kitchen shows the kitchen, not her.
+- **In a prompt, name a member with `@` and its id, and do not describe it**:
+  `@maria unlocking the door of @shop`, never "a woman in her thirties with a
+  short black bob...". What she looks like is written once, in her `look`;
+  the app puts it into what the image model is sent, and a look the user
+  changes later is changed in every scene. The prompt is for what the cast
+  cannot say: what she is doing, her expression, where she stands, the light,
+  what else is in the picture. This replaces rule 5 for the cast; rule 5
+  still holds for everybody who is not in it.
+- Naming a member puts it in the picture; a scene needs no `"cast"` list.
+  Name who and what the **picture shows**, at most three, most important
+  first (a fourth is drawn from its look in words, without its picture). Not
+  who the narration mentions: "she never forgave him" over a picture of an
+  empty kitchen shows the kitchen, not her.
+- **Every time a prompt shows a member, it names it.** "The huge wooden ship
+  in the distance" in a video whose cast has the ship is a mistake: that
+  scene is drawn without the ship's picture and shows some other ship. Before
+  exporting, read each prompt once more against the cast and replace every
+  such phrase with the name.
+- **The inside of a place or thing is a member of its own.** A ship's
+  picture shows it from outside; a scene below deck drawn with that picture
+  comes out as the ship seen from outside. If several scenes are inside,
+  add a `place` for it ("the hold": "the dim lower deck of a wooden ship,
+  rough plank walls, straw, oil lamps") and name that one there. A part
+  shown on its own in several scenes (its door, its bow) is named as the
+  whole when the whole is in view (`the door of @ark`); give it a member of
+  its own only when it fills the picture.
 - At most 12 members. Somebody in one scene only is not cast: nothing has to
   match them. Crowds, "a police officer" who is a different one each time, and
   the weather are never cast.
-- Keep describing them in the scene prompts (rule 5 above), in the same words
-  as their `look`: the prompt still says what happens in the picture, and the
-  same words keep the two from disagreeing.
 - A scene is drawn from a photo **or** with the cast, not both, and a map scene
   shows nobody.
 - The video needs AI pictures from the local image server (the form's "AI

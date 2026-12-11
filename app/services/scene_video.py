@@ -435,6 +435,11 @@ def _plan_clip(task_id: str, params, scene: dict, mode: str) -> dict:
         task_id, int(scene.get("index", 0)))
     if not term:
         raise SceneError(f"scene {number} has no prompt to make a video from")
+    # The video model is shown the scene's picture, not the cast's: whoever
+    # the prompt names (``@maria``) is described in the cast's words.
+    from app.services import cast
+
+    term = cast.in_words(task_id, term)
 
     clip = {
         "id": scene_manifest.scene_id(scene) or scene_manifest.new_scene_id(),

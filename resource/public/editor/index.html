@@ -628,9 +628,14 @@
       by saying what to change, or upload your own, then approve it. Once all
       are approved, every scene that shows them is drawn with their pictures,
       so they look the same each time. Which scene shows whom is in each
-      scene's panel, under <b>In this picture</b>.</p>
+      scene's panel, under <b>In this picture</b>. A prompt names them with
+      <b>@</b> (<code>@maria opening the shop</code>) and need not describe
+      them: what they look like is written here, once.</p>
     <p id="cast-warn" class="hint warn" hidden></p>
     <p id="cast-summary" class="cast-summary"></p>
+    <!-- What "Check the scenes" found: scenes that show a member their prompt
+         does not name. Nothing changes until one is added. -->
+    <div id="cast-proposals" class="cast-proposals" hidden></div>
     <div id="cast-grid" class="cast-grid"></div>
     <div class="modal-foot">
       <button id="cast-add-character" class="btn small">+ Person</button>
@@ -638,6 +643,10 @@
       <button id="cast-add-thing" class="btn small">+ Thing</button>
       <button id="cast-find" class="btn small"
         title="The language model reads every scene and lists who and what comes back, with what each looks like and which scenes show them. It replaces the cast there is.">Find the cast</button>
+      <button id="cast-name" class="btn small" hidden
+        title="These prompts describe a member in the cast's own words. This puts the member's name (@maria) there instead, so a description changed here is changed in every scene, and the prompt is short enough for what happens in the picture to count. Who is in each picture stays as it is.">Name the cast in the prompts</button>
+      <button id="cast-check" class="btn small" hidden
+        title="The language model reads every scene's prompt against the cast and lists the scenes that show someone or something from it without naming them: “the huge wooden ship” in a scene drawn without the ark's picture. Nothing changes until you add what it found.">Check the scenes</button>
       <span id="cast-status" class="hint"></span>
       <span class="spacer"></span>
       <button id="cast-draw-all" class="btn small primary" hidden>Draw them all</button>

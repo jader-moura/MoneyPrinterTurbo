@@ -71,7 +71,8 @@ last event's scene when none is).
 A plan may name its **cast**: the people, places and things that come back in
 several scenes, so they look the same every time (``app/services/cast.py``).
 Each gets a picture the user approves before anything is drawn, and each
-scene says which of them its picture shows (at most three)::
+scene says which of them its picture shows (at most three): by naming them
+in its prompt (``@maria``), or in a ``"cast"`` list, or both::
 
     {
       "cast": [
@@ -81,6 +82,7 @@ scene says which of them its picture shows (at most three)::
          "look": "a white two-storey 1950s farmhouse, red tin roof, porch"}
       ],
       "scenes": [
+        {"narration": "...", "prompt": "@maria on the porch of @farmhouse"},
         {"narration": "...", "prompt": "...", "cast": ["maria", "farmhouse"]}
       ]
     }
@@ -196,6 +198,31 @@ def _scene_cast(entry: dict, number: int, known: set) -> List[str]:
         raise ScenePlanError(
             f"scene {number} shows {len(ids)} members of the cast; the most is "
             f"{MOST_CAST_PER_SCENE}, one reference picture for each")
+    return ids
+
+
+#: ``@maria`` in a prompt: a member of the cast, named (``cast.named_in``).
+_NAMED = re.compile(r"(?<![\w@])@([a-z0-9][a-z0-9-]{0,39})", re.IGNORECASE)
+
+
+def _named_in_prompt(prompt: str, number: int, known: set) -> List[str]:
+    """The cast ids a prompt names with ``@``, in order. In a plan with a
+    cast, an ``@word`` that names nobody is a slip of the pen, and said."""
+    ids: List[str] = []
+    if not known:
+        return ids
+    for found in _NAMED.finditer(prompt):
+        word = found.group(1).lower()
+        member_id = word
+        while member_id and member_id not in known:
+            cut = member_id.rfind("-")
+            member_id = member_id[:cut] if cut > 0 else ""
+        if not member_id:
+            raise ScenePlanError(
+                f"scene {number}'s prompt names @{word}, who is not in the "
+                f"plan's cast ({', '.join(sorted(known))})")
+        if member_id not in ids:
+            ids.append(member_id)
     return ids
 
 
@@ -740,6 +767,15 @@ def parse(text: str) -> dict:
                 "or the other"
             )
         shows = _scene_cast(entry, number, known_cast)
+        # Whoever the prompt names (``@maria``) is in the picture, without
+        # being listed again, while there is room for their picture. A photo
+        # scene and a map are drawn with nobody's: there a name is written
+        # out in the cast's words.
+        named = _named_in_prompt(prompt, number, known_cast)
+        if photo is None and "map" not in direction:
+            for one in named:
+                if one not in shows and len(shows) < MOST_CAST_PER_SCENE:
+                    shows.append(one)
         if shows and photo is not None:
             raise ScenePlanError(
                 f"scene {number} is drawn from a photo and with the cast; it is "

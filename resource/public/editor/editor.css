@@ -2889,6 +2889,52 @@ canvas.wave {
   padding: 0 3px;
 }
 .cast-chip-off:hover { color: var(--danger); }
+/* In the picture, but the prompt does not name it. */
+.cast-chip.unnamed { border-style: dashed; }
+/* Named in the prompt, but drawn from the cast's words, not its picture. */
+.cast-chip.in-words { border-color: var(--line); color: var(--muted); }
+.cast-chip.in-words img { opacity: 0.55; }
+
+/* The cast offered under a prompt while "@" is being typed. */
+.cast-suggest {
+  margin-top: 2px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.cast-suggest-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cast-suggest-row.chosen, .cast-suggest-row:hover { background: var(--panel); }
+.cast-suggest-row img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; }
+.cast-suggest-row code { margin-left: auto; color: var(--muted); font-size: 11px; }
+
+/* What "Check the scenes" found, in the Cast window. */
+.cast-proposals {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid #6b5a28;
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.cast-proposals-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.cast-proposals-head span { flex: 1; }
+.cast-proposals-list { max-height: 190px; overflow-y: auto; margin-top: 6px; }
+.cast-proposal {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.cast-proposal-what { flex: 1; min-width: 0; }
 .insp-group > select {
   padding: 5px 7px;
   background: var(--panel-2);

@@ -189,7 +189,8 @@ def describe(task_id: str, endpoint: str = "", *, check: bool = True) -> dict:
     every edit, and a server that is down would hold each read for seconds."""
     listed = members(task_id)
     where: dict[str, list[int]] = {one["id"]: [] for one in listed}
-    for scene in scene_manifest.load(task_id)["scenes"]:
+    scenes = scene_manifest.load(task_id)["scenes"]
+    for scene in scenes:
         for member_id in scene_cast(scene):
             if member_id in where:
                 where[member_id].append(int(scene.get("index", 0)))
@@ -215,6 +216,11 @@ def describe(task_id: str, endpoint: str = "", *, check: bool = True) -> dict:
         # The scenes can be drawn: nobody in the cast, or everybody approved.
         "ready": not waiting,
         "waiting": waiting,
+        # Prompts that still describe a member in the cast's own words, which
+        # "Name the cast in the prompts" turns into names.
+        "pasted": pasted_in(task_id, scenes, listed),
+        # What the last check of the scenes proposed (``check``).
+        "proposals": proposals(task_id, scenes, listed),
     }
     if check:
         from app.services import scene_editor
@@ -369,6 +375,7 @@ def remove(task_id: str, member_id: Any) -> dict:
                 else:
                     scene.pop(KEY, None)
                 touched = True
+        touched = _unname(scenes, [member]) or touched
         _save(task_id, listed)
         if touched:
             with edit_history.labelled(f"Remove {member['name']} from the cast"):
@@ -729,8 +736,9 @@ def require_ready_for(task_id: str, scene: dict) -> None:
 
 
 def references_for(task_id: str, scene: dict) -> list[dict]:
-    """``[{"id", "name", "kind", "b64"}]``: the pictures a scene is drawn with,
-    in the scene's order. Empty for a scene that shows nobody in the cast."""
+    """``[{"id", "name", "kind", "description", "b64"}]``: the pictures a
+    scene is drawn with, in the scene's order. Empty for a scene that shows
+    nobody in the cast."""
     found = []
     for member in _shown_in(task_id, scene):
         try:
@@ -741,8 +749,454 @@ def references_for(task_id: str, scene: dict) -> list[dict]:
                 f"the picture of {member['name']} could not be read: {exc}") from exc
         found.append({"id": member["id"], "name": member["name"],
                       "kind": member["kind"],
+                      "description": member["description"],
                       "b64": base64.b64encode(data).decode("ascii")})
     return found
+
+
+# ---------------------------------------------------------------------------
+# Named in the prompts
+# ---------------------------------------------------------------------------
+#
+# A scene's prompt names a member (``@maria unlocking the door of @shop at
+# dawn``) and does not describe her: what she looks like is written once, in
+# the cast. The words the image model is sent are made when the picture is
+# drawn (``drawn_from``): a member whose picture goes with the request is
+# called by name, which is what the request calls the picture; a member whose
+# picture does not go (a fourth one, a scene drawn from a photo, a model that
+# takes no pictures) is described in the cast's words. So a description
+# changed in the cast is changed in every scene, and a prompt says what
+# happens in its picture rather than a hundred words of hair and tunics.
+#
+# A prompt that names nobody is sent as it is written, as it always was.
+
+
+#: ``@maria``. Not the ``@`` of an address ("a@b").
+_MENTION = re.compile(r"(?<![\w@])@([a-z0-9][a-z0-9-]{0,39})", re.IGNORECASE)
+#: The shortest description worth finding in a prompt: "a ship" would be
+#: found in prompts that are about some other ship.
+_PASTED_CHARS = 24
+
+
+def _each_mention(text: str, known: Any):
+    """``(start, end, id)`` for each mention of a member in ``known``.
+    ``@maria-`` and ``@shop-window`` name ``maria`` and ``shop`` when that is
+    who the cast has; an ``@word`` that names nobody is left alone."""
+    for found in _MENTION.finditer(text):
+        word = found.group(1).lower()
+        while word and word not in known:
+            cut = word.rfind("-")
+            word = word[:cut] if cut > 0 else ""
+        if word:
+            yield found.start(), found.start() + 1 + len(word), word
+
+
+def named_in(text: Any, known: Any) -> list[str]:
+    """The ids of the members a prompt names, in order, each once."""
+    found: list[str] = []
+    for _start, _end, member_id in _each_mention(str(text or ""), known):
+        if member_id not in found:
+            found.append(member_id)
+    return found
+
+
+def written_out(text: Any, listed: list[dict], pictured: Iterable[str] = ()) -> str:
+    """A prompt with its mentions written out for whoever reads it next: the
+    name of a member in ``pictured`` (its picture is shown with the words),
+    the description of every other."""
+    text = str(text or "")
+    if "@" not in text:
+        return text
+    known = {one["id"]: one for one in listed}
+    shown = set(pictured)
+    parts: list[str] = []
+    at = 0
+    for start, end, member_id in _each_mention(text, known):
+        member = known[member_id]
+        words = member["name"] if member_id in shown else (
+            member["description"] or member["name"])
+        words = words.strip().rstrip(".").strip()
+        parts.append(text[at:start])
+        if member_id not in shown and not "".join(parts).strip():
+            # A description that opens the prompt opens it as a sentence.
+            words = words[:1].upper() + words[1:]
+        parts.append(words)
+        at = end
+    parts.append(text[at:])
+    return "".join(parts)
+
+
+def drawn_from(task_id: str, term: Any, pictured: Iterable[str] = ()) -> str:
+    """What a scene's picture is drawn from: its prompt, with the members it
+    names written out. ``pictured`` are the ids whose pictures go with it."""
+    term = str(term or "")
+    if "@" not in term:
+        return term
+    return written_out(term, members(task_id), pictured)
+
+
+def in_words(task_id: str, text: Any) -> str:
+    """A prompt for a reader that is shown no pictures: every member it names
+    in the cast's words."""
+    return drawn_from(task_id, text, ())
+
+
+def follow_prompt(task_id: str, scene: dict, before: Any, after: Any) -> None:
+    """A member newly named in a scene's prompt is in its picture: added to
+    the scene while there is room for its picture. Only the newly named: one
+    taken off the scene by hand stays off, and is then drawn from its
+    description. Called with the task's lock held, before the scene is saved.
+    """
+    after = str(after or "")
+    if "@" not in after:
+        return
+    known = {one["id"] for one in members(task_id)}
+    already = set(named_in(before, known))
+    ids = scene_cast(scene)
+    for member_id in named_in(after, known):
+        if member_id in already or member_id in ids:
+            continue
+        if len(ids) >= MOST_PER_SCENE:
+            break
+        ids.append(member_id)
+    if ids:
+        scene[KEY] = ids
+
+
+def relinked(text: Any, listed: list[dict], ids: Iterable[str]) -> str:
+    """Names back into mentions, for the members in ``ids``: a prompt the
+    language model rewrote was shown with names (``written_out``) and comes
+    back with them."""
+    text = str(text or "")
+    wanted = set(ids)
+    # Longest names first: "Noé" must not be taken out of "Mulher de Noé".
+    for member in sorted(listed, key=lambda one: -len(one["name"])):
+        if member["id"] not in wanted:
+            continue
+        text = re.sub(
+            r"(?<![\w@])" + re.escape(member["name"]) + r"(?!\w)",
+            lambda _found, member_id=member["id"]: f"@{member_id}",
+            text, flags=re.IGNORECASE)
+    return text
+
+
+def _unname(scenes: list[dict], gone: list[dict]) -> bool:
+    """Members leaving the cast: where a prompt names one, their description
+    is written in its place, so the prompt still says who is in the picture.
+    Whether any prompt changed."""
+    if not gone:
+        return False
+    changed = False
+    for scene in scenes:
+        prompt = str(scene.get("keyword") or "")
+        if "@" not in prompt:
+            continue
+        written = written_out(prompt, gone)
+        if written != prompt:
+            scene["keyword"] = written
+            changed = True
+    return changed
+
+
+def _pasted(member: dict, looks: dict) -> list[str]:
+    """The words a prompt may have described a member with: its description,
+    and the look the scene plan gave it, which the plan's prompts repeat."""
+    found = []
+    for words in (member["description"], looks.get(member["id"], "")):
+        words = " ".join(str(words or "").split()).rstrip(".").strip()
+        if len(words) >= _PASTED_CHARS and words not in found:
+            found.append(words)
+    return found
+
+
+def _plan_looks(task_id: str) -> dict:
+    from app.services import scene_editor
+
+    try:
+        planned = getattr(scene_editor.load_params(task_id), "cast_plan", None)
+    except SceneError:
+        planned = None
+    return {
+        str(one.get("id") or ""): str(one.get("look") or "")
+        for one in planned or [] if isinstance(one, dict)
+    }
+
+
+def _named_for_pasted(prompt: str, listed: list[dict], looks: dict) -> str:
+    """A prompt with each member's description, where it is written out,
+    replaced by the member's name (``@id``)."""
+    phrases = [(words, member["id"]) for member in listed
+               for words in _pasted(member, looks)]
+    # Longest first: one description may begin with another.
+    for words, member_id in sorted(phrases, key=lambda one: -len(one[0])):
+        prompt = re.sub(
+            re.escape(words) + r"(?!\w)",
+            lambda _found, member_id=member_id: f"@{member_id}",
+            prompt, flags=re.IGNORECASE)
+    return prompt
+
+
+def pasted_in(task_id: str, scenes: list[dict], listed: list[dict]) -> int:
+    """How many prompts still describe a member in the cast's own words."""
+    if not listed:
+        return 0
+    looks = _plan_looks(task_id)
+    count = 0
+    for scene in scenes:
+        prompt = str(scene.get("keyword") or "")
+        if prompt and _named_for_pasted(prompt, listed, looks) != prompt:
+            count += 1
+    return count
+
+
+def name_in_prompts(task_id: str) -> dict:
+    """Every prompt that describes a member in the cast's words names it
+    instead. Nothing else about a scene changes: who is in its picture stays
+    as it is. One step back in the history undoes it."""
+    from app.services import edit_history
+
+    _require_idle(task_id)
+    with _editing(task_id):
+        listed = members(task_id)
+        if not listed:
+            raise CastError("this video has no cast yet")
+        looks = _plan_looks(task_id)
+        scenes = scene_manifest.load(task_id)["scenes"]
+        changed = 0
+        for scene in scenes:
+            prompt = str(scene.get("keyword") or "")
+            named = _named_for_pasted(prompt, listed, looks) if prompt else prompt
+            if named != prompt:
+                scene["keyword"] = named
+                changed += 1
+        if changed:
+            with edit_history.labelled("Name the cast in the prompts"):
+                scene_manifest.save_scenes(task_id, scenes)
+    logger.info(f"the cast of {task_id} is named in {changed} prompts")
+    return {"scenes": changed}
+
+
+# ---------------------------------------------------------------------------
+# Checking the scenes against the cast
+# ---------------------------------------------------------------------------
+#
+# Who is in a scene's picture was said once, by whoever wrote the scene plan
+# or by the language model, and a prompt can show "the huge wooden ship in the
+# distance" without the ark's picture going with it. The check reads every
+# prompt against the cast and proposes: this scene shows that member, and
+# these are the words that stand for it. Nothing changes until the user
+# accepts a proposal; accepting names the member in the prompt and puts it in
+# the picture.
+
+#: In ``script.json``, next to the cast.
+CHECK_KEY = "cast_check"
+#: The most words that stand for one member. More is a sentence, and putting
+#: a name in its place would take what happens out of the prompt.
+_QUOTE_WORDS = 14
+_ARTICLE = re.compile(r"\b(?:a|an|the)\s+$", re.IGNORECASE)
+
+
+def proposals(task_id: str, scenes: Optional[list[dict]] = None,
+              listed: Optional[list[dict]] = None) -> list[dict]:
+    """What the last check proposed and is still true: the scene is there, the
+    member is in the cast, the words are still in the prompt."""
+    stored = task_artifacts.read_script_data(task_id).get(CHECK_KEY)
+    kept = stored.get("proposals") if isinstance(stored, dict) else None
+    if not kept:
+        return []
+    if scenes is None:
+        scenes = scene_manifest.load(task_id)["scenes"]
+    if listed is None:
+        listed = members(task_id)
+    known = {one["id"]: one for one in listed}
+    where = {scene_manifest.scene_id(scene): scene for scene in scenes}
+    found = []
+    for one in kept:
+        if not isinstance(one, dict):
+            continue
+        scene = where.get(str(one.get("scene") or ""))
+        member = known.get(str(one.get("member") or ""))
+        if scene is None or member is None:
+            continue
+        prompt = str(scene.get("keyword") or "")
+        quote = str(one.get("quote") or "")
+        ids = scene_cast(scene)
+        if member["id"] in named_in(prompt, known):
+            continue
+        if quote and quote.casefold() not in prompt.casefold():
+            quote = ""
+        if not quote and member["id"] in ids:
+            continue
+        found.append({
+            "scene": scene_manifest.scene_id(scene),
+            "index": int(scene.get("index", 0)),
+            "member": member["id"],
+            "name": member["name"],
+            "quote": quote,
+            "prompt": prompt,
+            # Whether its picture goes with the scene's once accepted.
+            "pictured": member["id"] in ids or len(ids) < MOST_PER_SCENE,
+        })
+    return found
+
+
+def check(task_id: str, *, app_config=None) -> dict:
+    """Asks the language model which members each scene's picture shows that
+    its prompt does not name, and keeps the answer as proposals. Changes no
+    scene."""
+    from app.services import scene_editor
+
+    listed = members(task_id)
+    if not listed:
+        raise CastError("this video has no cast yet")
+    params = scene_editor.load_params(task_id)
+    manifest = scene_manifest.load(task_id)
+    scenes = manifest["scenes"]
+    if not scenes:
+        raise CastError("this video has no scenes yet")
+    spoken = scene_editor.narration_for_scenes(task_id, manifest)
+    known = {one["id"]: one for one in listed}
+    keys = {one["id"]: f"M{number}" for number, one in enumerate(listed, start=1)}
+    back = {key: member_id for member_id, key in keys.items()}
+
+    # The model reads names where the prompt names somebody, and is asked
+    # for whoever is shown under other words.
+    asked = [
+        (spoken[at] if at < len(spoken) else "",
+         written_out(str(scene.get("keyword") or "").strip(), listed, known))
+        for at, scene in enumerate(scenes)
+    ]
+    cast_list = [
+        {"key": keys[one["id"]], "kind": one["kind"], "name": one["name"],
+         "look": one["description"]}
+        for one in listed
+    ]
+    subject = str(getattr(params, "video_subject", "") or "")
+    try:
+        answer = llm.check_cast(subject, cast_list, asked, app_config=app_config)
+    except llm.TermGenerationError as exc:
+        raise CastError(f"the scenes could not be checked: {exc}") from exc
+
+    kept = []
+    for at, found in enumerate(answer):
+        scene = scenes[at]
+        prompt = str(scene.get("keyword") or "")
+        if not prompt.strip():
+            continue
+        named = named_in(prompt, known)
+        ids = scene_cast(scene)
+        seen = set()
+        for key, quote in found:
+            member_id = back.get(key)
+            if not member_id or member_id in named or member_id in seen:
+                continue
+            quote = _quoted(prompt, quote)
+            # Its word alone is not believed: the model has to point at the
+            # words of the prompt that show the member, and they cannot be
+            # words that name another one.
+            if not quote or any(
+                    one["name"].casefold() in quote.casefold() for one in listed):
+                continue
+            seen.add(member_id)
+            kept.append({"scene": scene_manifest.scene_id(scene),
+                         "member": member_id, "quote": quote})
+    with _editing(task_id):
+        if not task_artifacts.patch_script_data(
+                task_id, **{CHECK_KEY: {"proposals": kept, "at": time.time()}}):
+            raise CastError("what the check found could not be saved")
+    logger.info(f"checked the scenes of {task_id} against its cast: "
+                f"{len(kept)} proposals")
+    return {"proposals": proposals(task_id)}
+
+
+def _quoted(prompt: str, quote: Any) -> str:
+    """The model's quote as the prompt has it, or nothing: it has to be words
+    of the prompt, and not ones that already name somebody."""
+    quote = " ".join(str(quote or "").split()).strip(" \"'“”.,;:")
+    if len(quote) < 3 or "@" in quote or len(quote.split()) > _QUOTE_WORDS:
+        return ""
+    at = prompt.casefold().find(quote.casefold())
+    if at < 0 or len(prompt.casefold()) != len(prompt):
+        return ""
+    end = at + len(quote)
+    # Whole words, and their article with them: "a distant @ark" reads, "a
+    # @ark" in place of "a huge wooden ship" does not need its "a" either.
+    if (at and prompt[at - 1].isalnum()) or (end < len(prompt) and prompt[end].isalnum()):
+        return ""
+    article = _ARTICLE.search(prompt[:at])
+    if article:
+        at = article.start()
+    return prompt[at:end]
+
+
+def _same(one: dict, pick: Any) -> bool:
+    return (isinstance(pick, dict)
+            and str(pick.get("scene") or "") == one["scene"]
+            and str(pick.get("member") or "") == one["member"])
+
+
+def _drop_proposals(task_id: str, picks: Optional[list]) -> None:
+    stored = task_artifacts.read_script_data(task_id).get(CHECK_KEY)
+    kept = stored.get("proposals") if isinstance(stored, dict) else None
+    left = [] if picks is None else [
+        one for one in kept or []
+        if isinstance(one, dict) and not any(
+            _same({"scene": str(one.get("scene") or ""),
+                   "member": str(one.get("member") or "")}, pick)
+            for pick in picks)
+    ]
+    task_artifacts.patch_script_data(
+        task_id, **{CHECK_KEY: {**(stored if isinstance(stored, dict) else {}),
+                                "proposals": left}})
+
+
+def accept(task_id: str, picks: Any = None) -> dict:
+    """Does what the check proposed, for ``picks`` (``[{"scene", "member"}]``)
+    or for everything: the member is named in the prompt in place of the
+    words that stood for it, and is in the scene's picture while there is
+    room for it."""
+    from app.services import edit_history
+
+    _require_idle(task_id)
+    if picks is not None and not isinstance(picks, (list, tuple)):
+        raise CastError("what to accept is a list of {scene, member}")
+    with _editing(task_id):
+        scenes = scene_manifest.load(task_id)["scenes"]
+        listed = members(task_id)
+        wanted = [
+            one for one in proposals(task_id, scenes, listed)
+            if picks is None or any(_same(one, pick) for pick in picks)
+        ]
+        where = {scene_manifest.scene_id(scene): scene for scene in scenes}
+        for one in wanted:
+            scene = where[one["scene"]]
+            prompt = str(scene.get("keyword") or "")
+            if one["quote"]:
+                at = prompt.casefold().find(one["quote"].casefold())
+                if at >= 0:
+                    scene["keyword"] = (
+                        prompt[:at] + f"@{one['member']}"
+                        + prompt[at + len(one["quote"]):])
+            ids = scene_cast(scene)
+            if one["member"] not in ids and len(ids) < MOST_PER_SCENE:
+                scene[KEY] = ids + [one["member"]]
+        if wanted:
+            label = (f"Add {wanted[0]['name']} to scene {wanted[0]['index'] + 1}"
+                     if len(wanted) == 1
+                     else f"Add the cast to {len({one['scene'] for one in wanted})} scenes")
+            with edit_history.labelled(label):
+                scene_manifest.save_scenes(task_id, scenes)
+        _drop_proposals(task_id, None if picks is None else list(picks))
+    return {"accepted": len(wanted), "proposals": proposals(task_id)}
+
+
+def dismiss(task_id: str, picks: Any = None) -> dict:
+    """Forgets proposals without doing them: ``picks``, or all of them."""
+    if picks is not None and not isinstance(picks, (list, tuple)):
+        raise CastError("what to dismiss is a list of {scene, member}")
+    with _editing(task_id):
+        _drop_proposals(task_id, None if picks is None else list(picks))
+    return {"proposals": proposals(task_id)}
 
 
 # ---------------------------------------------------------------------------
@@ -757,6 +1211,8 @@ def _replace(task_id: str, found: list[dict], per_scene: list[list[str]],
 
     with _editing(task_id):
         scenes = scene_manifest.load(task_id)["scenes"]
+        staying = {one["id"] for one in found}
+        _unname(scenes, [one for one in members(task_id) if one["id"] not in staying])
         for at, scene in enumerate(scenes):
             ids = per_scene[at] if at < len(per_scene) else []
             if ids:
@@ -790,9 +1246,12 @@ def find(task_id: str, *, automatic: bool = False, app_config=None) -> dict:
     if not scenes:
         raise CastError("this video has no scenes yet")
     spoken = scene_editor.narration_for_scenes(task_id, manifest)
+    # The cast there is is about to be replaced: where a prompt names one of
+    # it, the model reads the description instead.
+    before = members(task_id)
     pairs = [
         (spoken[at] if at < len(spoken) else "",
-         str(scene.get("keyword") or "").strip())
+         written_out(str(scene.get("keyword") or "").strip(), before))
         for at, scene in enumerate(scenes)
     ]
     subject = str(getattr(params, "video_subject", "") or "")
@@ -861,6 +1320,17 @@ def after_scenes(task_id: str, params: Any) -> None:
         if plan_cast:
             count = keep_planned(task_id, plan_cast, getattr(params, "scene_plan", None))
             logger.info(f"the scene plan names a cast of {count} for {task_id}")
+            # Whoever wrote the plan said which scenes show whom, once. The
+            # scenes are read against the cast now, so that "the huge wooden
+            # ship" in a scene drawn without the ship's picture is proposed
+            # to the user before anything is drawn.
+            try:
+                found = check(task_id)["proposals"]
+                logger.info(f"{len(found)} scenes of {task_id} may show the cast "
+                            "without naming it; see the Cast window")
+            except Exception as exc:  # noqa: BLE001 - the cast itself is kept
+                logger.warning(f"could not check the scenes of {task_id} against "
+                               f"its cast; the Cast window does the same: {exc}")
         elif getattr(params, "consistent_cast", False):
             found = find(task_id, automatic=True)
             logger.info(

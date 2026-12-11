@@ -39,6 +39,7 @@ from app.models.schema import (
     BackgroundMusicRequest,
     BackgroundMusicResponse,
     CastApprovalRequest,
+    CastProposalsRequest,
     CastDrawRequest,
     CastMemberRequest,
     CastMemberUpdateRequest,
@@ -1783,6 +1784,67 @@ def find_cast(request: Request, task_id: str = Path(..., description="Task ID"))
     _require_task(task_id, request_id)
     return utils.get_response(
         200, _handle(task_id, request_id, lambda: scene_regen_queue.enqueue_cast_find(task_id))
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/cast/name",
+    summary="Name the cast in the prompts that describe it in the cast's own words",
+)
+def name_cast_in_prompts(request: Request, task_id: str = Path(..., description="Task ID")):
+    """``an elderly man of about six hundred years, ...`` becomes ``@noe``:
+    what a member looks like is then written once, in the cast."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: cast_service.name_in_prompts(task_id))
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/cast/check",
+    summary="Queue the language model to check which scenes show the cast without naming it",
+)
+def check_cast(request: Request, task_id: str = Path(..., description="Task ID")):
+    """Changes nothing: what it finds is proposed, and accepted or dismissed."""
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: scene_regen_queue.enqueue_cast_check(task_id))
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/cast/proposals/accept",
+    summary="Do what the check of the scenes proposed, for some or for all",
+)
+def accept_cast_proposals(
+    request: Request,
+    body: CastProposalsRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    picks = None if body.proposals is None else [one.model_dump() for one in body.proposals]
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: cast_service.accept(task_id, picks))
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/cast/proposals/dismiss",
+    summary="Forget what the check of the scenes proposed, for some or for all",
+)
+def dismiss_cast_proposals(
+    request: Request,
+    body: CastProposalsRequest,
+    task_id: str = Path(..., description="Task ID"),
+):
+    request_id = base.get_task_id(request)
+    _require_task(task_id, request_id)
+    picks = None if body.proposals is None else [one.model_dump() for one in body.proposals]
+    return utils.get_response(
+        200, _handle(task_id, request_id, lambda: cast_service.dismiss(task_id, picks))
     )
 
 

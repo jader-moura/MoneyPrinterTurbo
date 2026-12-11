@@ -798,6 +798,7 @@ function drawQueue() {
     ? (running.kind === "narration"
       ? `Recording narration line ${running.line + 1} again`
       : running.kind === "cast_find" ? "Finding the cast"
+        : running.kind === "cast_check" ? "Checking the scenes against the cast"
         : running.kind === "cast" ? `Drawing ${running.keyword} for the cast`
           : `Regenerating scene ${running.index + 1}`) + ` · ${fmt(running.elapsed)}`
       + (waiting ? ` · ${waiting} waiting` : "")
@@ -839,7 +840,8 @@ function drawQueue() {
     label.className = "queue-label";
     // A member of the cast, or the cast being found (editor-cast.js): not a
     // scene, and the keyword is the member's name, already in ``where``.
-    const ofCast = job.kind === "cast" || job.kind === "cast_find";
+    const ofCast = job.kind === "cast" || job.kind === "cast_find"
+      || job.kind === "cast_check";
     const term = job.keyword && !ofCast ? ` · ${job.keyword}` : "";
     // 这一行说的是哪一段。按现在的位置说，所以重排之后它跟着那张图走。
     // 那一段已经不在时间线上了（被删了）就别报一个编号——报出来的一定是
@@ -848,6 +850,7 @@ function drawQueue() {
     const at = voiced || ofCast ? null : jobScene(job);
     const where = voiced ? `Narration line ${job.line + 1}`
       : job.kind === "cast_find" ? "The cast"
+        : job.kind === "cast_check" ? "The cast in the scenes"
         : ofCast ? `Cast: ${job.keyword}`
           : at === null ? "A deleted scene" : `Scene ${at + 1}`;
     // 照着照片画的那条路：搜什么词、照片来自哪个网站，都得写在这一行上。
@@ -869,11 +872,13 @@ function drawQueue() {
     const writingOne = job.kind === "prompt";
     if (ofCast) {
       const reason = String(job.error || "unknown error").replace(/\s+/g, " ").trim();
-      const finding = job.kind === "cast_find";
+      const checking = job.kind === "cast_check";
+      const finding = job.kind === "cast_find" || checking;
       label.textContent = `${where} · ` + (
         job.state === "running"
-          ? (finding ? "finding who and what comes back"
-            : job.direction ? "changing the picture" : "drawing") + ` ${fmt(job.elapsed)}`
+          ? (checking ? "reading every prompt against the cast"
+            : finding ? "finding who and what comes back"
+              : job.direction ? "changing the picture" : "drawing") + ` ${fmt(job.elapsed)}`
           : job.state === "queued"
             ? "waiting" + (job.position > 1 ? ` (${job.position - 1} ahead)` : " (next)")
             : job.state === "done"
@@ -5378,7 +5383,15 @@ async function savePromptEdit(edit) {
   target.saved = value;
   setPromptStatus(target.id, "Saving…");
   try {
-    await call("PUT", scenePath(at), { keyword: value });
+    const kept = await call("PUT", scenePath(at), { keyword: value });
+    // Somebody the prompt newly names ("@maria") is in the picture now: the
+    // scene the server answers with says so (editor-cast.js).
+    const now = (state.scenes || [])[at];
+    if (now && kept && typeof kept === "object" && "keyword" in kept) {
+      now.cast = kept.cast || [];
+      const box = document.querySelector(".cast-in-picture");
+      if (box && box.castRedraw) box.castRedraw();
+    }
   } catch (error) {
     // 没存上就要说，而且下一次还要再试。默默失败比根本没有自动保存
     // 更坏：用户以为存下了，然后照旧词画了两百张。
@@ -5803,7 +5816,7 @@ function drawInspector() {
   // Who of the cast this picture shows, drawn with their pictures
   // (editor-cast.js). Only where the cast can be drawn.
   if (isGenerated(scene) && castOffered()) {
-    ui.inspBody.appendChild(castBox(scene));
+    ui.inspBody.appendChild(castBox(scene, keyword.input));
   }
 
   // 第二条画法：先去网上搜一张真实照片，再照着它画。

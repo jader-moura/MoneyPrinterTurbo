@@ -1681,15 +1681,25 @@ def _restyle_instruction(prompt_template: str = "") -> str:
 
 
 #: Per kind of cast member, what the reference model must keep from its picture.
-#: Accessories named: measured, "the face, hair, body and clothes" kept a coat
-#: and a haircut and dropped the round glasses.
+#: Glasses are named only for somebody who wears them (``_WEARS_GLASSES``).
+#: Measured both ways: "the face, hair, body and clothes" kept a coat and a
+#: haircut and dropped a member's round glasses; and with glasses named for
+#: everybody, a prompt that only names its cast (``@noe``, no description
+#: beside it) drew them on a man who has none, in four pictures of four, even
+#: when the sentence said "only if Picture 1 shows them". Not named, none of
+#: three pictures had them.
 _KEPT_FROM_PICTURE = {
-    "character": "looks exactly as in Picture {n}: the same face, hair, glasses "
-                 "or other accessories, body and clothes",
+    "character": "looks exactly as in Picture {n}: the same face, hair, body and "
+                 "clothes, and whatever else Picture {n} shows them wearing",
+    "with glasses": "looks exactly as in Picture {n}: the same face, hair, glasses "
+                    "or other accessories, body and clothes",
     "thing": "looks exactly as in Picture {n}: the same shape, colours, "
              "materials and details",
 }
 
+
+#: A member whose description says they wear glasses.
+_WEARS_GLASSES = re.compile(r"\b(?:glasses|spectacles|eyeglasses|monocle)\b", re.IGNORECASE)
 
 #: A cast member is drawn from a picture where they fill the frame, and came
 #: back in scenes a head taller than everyone near them, or a giant beside the
@@ -1728,6 +1738,9 @@ def _with_references_prompt(prompt: str, references: list) -> str:
             )
         else:
             who.append(f"Picture {number} is {name}.")
+            if kind == "character" and _WEARS_GLASSES.search(
+                    str(one.get("description") or "")):
+                kind = "with glasses"
             kept.append(
                 f"{name} " + _KEPT_FROM_PICTURE.get(kind, _KEPT_FROM_PICTURE["thing"])
                 .format(n=number)

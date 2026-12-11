@@ -105,6 +105,33 @@ Which members a scene shows (three at most) is in the scene's panel, under
 scene and is undone with it. A scene drawn from a photo uses the photo, not
 the cast. **Find the cast again** replaces the whole cast.
 
+**A prompt names the cast, it does not describe it.** Type `@` in a scene's
+prompt and pick a member: `@maria unlocking the door of @shop at dawn`. What
+Maria looks like is written once, in the cast; the prompt says what she is
+doing. When the picture is drawn, a member whose picture goes with it is
+called by name, and a member whose picture does not (a fourth one, a scene
+drawn from a photo) is described in the cast's words, so a description changed
+in the cast is changed in every scene. Naming a member in a prompt puts it in
+the picture; taking it off under **In this picture** keeps the name and draws
+it from its description alone. A member that is in the picture but not named
+has a dashed outline and an **@** button that puts its name where the cursor
+is.
+
+In the Cast window:
+
+- **Name the cast in N prompts** appears when prompts still describe a member
+  in the cast's own words (videos made before this, and scene plans that
+  repeat each look). It replaces those words with the member's name. Who is in
+  each picture does not change, the pictures already drawn stay, and Undo
+  takes it back.
+- **Check the scenes** has the language model read every prompt against the
+  cast and list the scenes that show a member without naming it: "the huge
+  wooden ship in the distance" in a scene drawn without the ark's picture.
+  Nothing changes until you **Add** what it found (one by one or all): the
+  words become the member's name, and its picture goes with the scene while
+  there is room. Draw those scenes again to see it. A scene plan with a cast
+  is checked on its own when the scenes are cut.
+
 Nothing after the pictures changes: animating scenes, the narration, the
 render.
 

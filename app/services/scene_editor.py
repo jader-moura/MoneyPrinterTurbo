@@ -332,7 +332,8 @@ def find_reference_photo(
         params = load_params(task_id)
         subject = str(getattr(params, "video_subject", "") or "").strip()
         try:
-            wanted = llm.image_search_query(subject, line, term)
+            wanted = llm.image_search_query(
+                subject, line, cast.in_words(task_id, term))
         except llm.TermGenerationError as exc:
             raise SceneError(str(exc)) from exc
 
@@ -391,7 +392,8 @@ def _photo_search_words(task_id: str, index: Any, search: str,
             getattr(load_params(task_id), "video_subject", "") or ""
         ).strip()
         try:
-            wanted = llm.image_search_query(subject, line, term)
+            wanted = llm.image_search_query(
+                subject, line, cast.in_words(task_id, term))
         except llm.TermGenerationError as exc:
             raise SceneError(str(exc)) from exc
     used = []
@@ -462,8 +464,10 @@ def photo_candidates(task_id: str, *, again: bool = False) -> dict:
         subject = str(
             getattr(load_params(task_id), "video_subject", "") or ""
         ).strip()
+        in_cast = cast.members(task_id)
         material_for_model = [
-            (spoken[at] if at < len(spoken) else "", scene.get("keyword") or "")
+            (spoken[at] if at < len(spoken) else "",
+             cast.written_out(scene.get("keyword") or "", in_cast))
             for at, scene in enumerate(scenes)
         ]
         try:
@@ -1022,8 +1026,11 @@ def regenerate_material(
         # with unless it is drawn from a photo. Read when the picture is drawn,
         # not when it was queued: the pictures approved by then are the cast.
         # A member whose approval was taken back meanwhile stops it here.
+        # A member the prompt has just named is in this very picture.
+        shown = dict(scene)
+        cast.follow_prompt(task_id, shown, scene.get("keyword"), term)
         cast_references = (
-            cast.references_for(task_id, scene) if reference is None else []
+            cast.references_for(task_id, shown) if reference is None else []
         )
 
     # 出图在锁外面。本机一张图要几分钟，拿着锁出图等于这几分钟里这个任务
@@ -1102,6 +1109,7 @@ def regenerate_material(
         scene["material"] = new_path
         scene["kind"] = scene_manifest.material_kind(new_path)
         scene["source"] = source
+        cast.follow_prompt(task_id, scene, scene.get("keyword"), term)
         scene["keyword"] = term
         # 这一张是照着哪张照片画的，或者不再是了。记的是**现在这张图**怎么
         # 来的，所以普通重生成要把旧的那条抹掉——留着它就是说谎。
@@ -1321,6 +1329,12 @@ def _produce_material(
     if cast_references:
         # Only in the request when there are some, like the photo above.
         starting_from["cast_references"] = list(cast_references)
+    # The members the prompt names (``@maria``), written out for the model:
+    # by name where their picture goes with the request, in the cast's words
+    # where it does not. What is kept on the scene stays as it was typed.
+    asked = cast.drawn_from(
+        task_id, term, [str(one.get("id") or "") for one in cast_references or []]
+    )
     logger.info(
         f"generating {what} of task {task_id} "
         f"from source {source!r} with keyword {term!r}"
@@ -1345,7 +1359,7 @@ def _produce_material(
         with material.drawing_with(model):
             produced = material.download_videos(
                 task_id=task_id,
-                search_terms=[term],
+                search_terms=[asked],
                 source=source,
                 video_aspect=VideoAspect(
                     getattr(params, "video_aspect", None) or VideoAspect.portrait
@@ -1417,6 +1431,12 @@ def add_scene(
             else scene_manifest.scene_id(scenes[after_position])
         )
 
+        # Whoever the prompt names (``@maria``) is in the new picture, drawn
+        # with their pictures like any scene that shows them.
+        named: dict = {}
+        cast.follow_prompt(task_id, named, "", term)
+        cast_references = cast.references_for(task_id, named)
+
     # 和重生成一样，慢的那一段不拿锁。
     new_path, source = _produce_material(
         task_id,
@@ -1425,6 +1445,7 @@ def add_scene(
         advice="add your own file as a scene instead",
         image_style=style,
         image_model=drawn_by,
+        cast_references=cast_references,
     )
 
     scene = {
@@ -1437,6 +1458,8 @@ def add_scene(
         "source": source,
         "locked": True,
     }
+    if named:
+        scene.update(named)
     if style:
         scene["image_style"] = style
     if drawn_by:
@@ -1825,6 +1848,8 @@ def update_scene(
                 # 的句子下一次读清单又回来了。
                 scene["narration_edited"] = True
         if keyword is not None:
+            # A member the prompt newly names (``@maria``) is in the picture.
+            cast.follow_prompt(task_id, scene, scene.get("keyword"), keyword)
             scene["keyword"] = str(keyword).strip()
         if locked is not None:
             scene["locked"] = bool(locked)
@@ -3237,12 +3262,18 @@ def suggest_image_prompt(
     chosen = str(current or "").strip() or (
         "" if fresh else str(scene.get("keyword") or "")
     )
+    # The model reads and writes names, not ``@maria``: the members the
+    # prompt names, and those in this picture, are named again in what it
+    # writes, so a rewritten prompt still says whose pictures it is drawn with.
+    in_cast = cast.members(task_id)
+    everyone = [one["id"] for one in in_cast]
+    kept = set(cast.named_in(chosen, everyone)) | set(cast.scene_cast(scene))
     try:
-        return llm.improve_image_prompt(
+        written = llm.improve_image_prompt(
             subject,
             _line(position),
-            direction=direction,
-            current=chosen,
+            direction=cast.written_out(direction, in_cast, everyone),
+            current=cast.written_out(chosen, in_cast, everyone),
             style=style,
             number=position + 1,
             total=len(scenes),
@@ -3251,6 +3282,7 @@ def suggest_image_prompt(
         )
     except llm.TermGenerationError as exc:
         raise SceneError(str(exc)) from exc
+    return cast.relinked(written, in_cast, kept) if kept else written
 
 
 def _patch_params(task_id: str, **fields: Any) -> dict:

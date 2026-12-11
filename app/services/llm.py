@@ -3586,3 +3586,133 @@ def find_cast(subject: str, scenes: List[tuple], *, app_config=None) -> dict:
            or "nobody comes back")
     )
     return {"members": known, "scenes": found}
+
+
+# ---------------------------------------------------------------------------
+# The cast, checked: which members a scene shows that its prompt does not name
+# ---------------------------------------------------------------------------
+
+#: How much of each prompt the model is shown, in words. More than when the
+#: cast is found: the words that stand for a member are quoted back, so they
+#: have to be in what it read.
+_CAST_CHECK_PROMPT_WORDS = 110
+#: And of each member's look.
+_CAST_CHECK_LOOK_WORDS = 10
+#: How many scenes one request reads. Fewer than when the cast is found: the
+#: whole cast is shown with every request, and more of each prompt.
+CAST_CHECK_CHUNK = 12
+#: ``21|M2|a distant huge wooden ship`` or ``21|-``
+_CAST_CHECK_LINE = re.compile(
+    r"^\s*(?:scene\s+)?(\d{1,4})\s*\|\s*(M\d{1,2}|-+|none)\s*(?:\|\s*([^\n]*?))?\s*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _cast_check_request(subject: str, cast: List[dict], chunk: List[tuple],
+                        start: int) -> str:
+    # A few words of each look, enough to know who it is. Shown whole, the
+    # model copied the look back instead of quoting the prompt.
+    listed = "\n".join(
+        f"{one['key']} = {one['name']} ({one['kind']}: "
+        f"{_clip_words(one['look'], _CAST_CHECK_LOOK_WORDS) or 'no description'})"
+        for one in cast
+    )
+    shown = "\n".join(
+        f"{start + offset}. {_clip_words(prompt, _CAST_CHECK_PROMPT_WORDS) or '(nothing)'}"
+        for offset, (_line, prompt) in enumerate(chunk)
+    )
+    first, last = start, start + len(chunk) - 1
+    return f"""Below are the people, places and things of a video, then the
+descriptions of its pictures, one per numbered scene. Find where a description
+shows one of them WITHOUT using its name.
+
+## The people, places and things
+{listed}
+
+## What to do
+Read each scene. When its words show one of the above under other words than
+its name ("the old man", "a distant huge wooden ship", "the ark"), answer with
+one line:
+<scene number>|<id>|<those words, copied exactly from the scene>
+
+Rules:
+- Copy the words from the SCENE, letter for letter, never from the list above.
+  Only the few words that stand for it: "the huge wooden ship", not the whole
+  sentence.
+- Where the scene already uses the name itself, there is nothing to answer.
+- It has to be that very one. A crowd, "a worker", some other woman or some
+  other boat is not on the list. The inside of a ship or a house is not the
+  ship or the house. When you are not sure, leave it out.
+- A scene with nothing to answer gets one line: <scene number>|-
+- Every scene from {first} to {last} gets at least one line, in order. Answer
+  with these lines and nothing else.
+
+Example, for a list with M1 = Ana and M2 = the mill:
+4. Ana waving from the door of the old stone mill at dusk
+5. Two farmers crossing a field in the rain
+6. A girl in a red coat running towards Ana
+answers:
+4|M2|the old stone mill
+5|-
+6|-
+
+## Video subject
+{" ".join(str(subject or "").split()) or "(not given)"}
+
+## Scenes
+{shown}
+""".strip()
+
+
+def check_cast(subject: str, cast: List[dict], scenes: List[tuple], *,
+               app_config=None) -> List[List[tuple]]:
+    """Which members of the cast each scene's picture shows without its
+    prompt naming them.
+
+    ``cast`` is ``[{"key", "kind", "name", "look"}]`` with keys ``M1``,
+    ``M2``...; ``scenes`` is one ``(narration, picture prompt)`` per scene, a
+    member the prompt already names written by its name. Returns one list per
+    scene, in order, of ``(key, the words of the prompt that stand for it)``.
+
+    Read a chunk at a time, in lines, like ``find_cast``. A scene left
+    unanswered after ``CAST_TRIES`` is taken to show nobody new. A provider
+    error is raised as ``TermGenerationError``.
+    """
+    keys = {str(one["key"]).upper() for one in cast}
+    found: List[List[tuple]] = []
+    for start in range(0, len(scenes), CAST_CHECK_CHUNK):
+        chunk = scenes[start:start + CAST_CHECK_CHUNK]
+        number = start + 1
+        answered: dict = {}
+        for _attempt in range(CAST_TRIES):
+            request = _cast_check_request(subject, cast, chunk, number)
+            if app_config is None:
+                response = _generate_response(request, without_thinking=True)
+            else:
+                response = _generate_response(
+                    request, app_config=app_config, without_thinking=True
+                )
+            response = str(response or "")
+            if response.startswith("Error: "):
+                raise TermGenerationError(response[len("Error: "):].strip())
+            # A model that answers twice ("here is the final version") is
+            # read once: the first answer for each scene.
+            lines: dict = {}
+            for at, key, quote in _CAST_CHECK_LINE.findall(response):
+                at = int(at)
+                if not number <= at < number + len(chunk):
+                    continue
+                shows = lines.setdefault(at, [])
+                key = key.upper()
+                if key in keys and all(key != seen for seen, _ in shows):
+                    shows.append((key, quote.strip()))
+            for at, shows in lines.items():
+                answered.setdefault(at, shows)
+            if len(answered) == len(chunk):
+                break
+            logger.warning(
+                f"the model checked {len(answered)} of {len(chunk)} scenes "
+                "against the cast, asking again"
+            )
+        found.extend(answered.get(at, []) for at in range(number, number + len(chunk)))
+    return found

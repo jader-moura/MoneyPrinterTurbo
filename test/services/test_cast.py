@@ -548,8 +548,9 @@ class TestTheRequest:
         prompt = sent["prompt"]
         assert prompt.startswith("Picture 1 is Maria. Picture 2 is the clock shop, a place.")
         assert "a woman winding a clock" in prompt
-        assert ("Maria looks exactly as in Picture 1: the same face, hair, glasses or "
-                "other accessories, body and clothes") in prompt
+        assert ("Maria looks exactly as in Picture 1: the same face, hair, body and "
+                "clothes, and whatever else Picture 1 shows them wearing") in prompt
+        assert "glasses" not in prompt, "named, they are drawn on those who have none"
         assert ("the scene takes place in the clock shop, which looks exactly as "
                 "Picture 2 shows it") in prompt
         assert "follow the pictures" in prompt
@@ -758,7 +759,8 @@ class TestThePage:
         assert "if (!castOffered() || !waiting.length) return null;" in body
 
     def test_a_scene_panel_says_who_is_in_the_picture(self):
-        assert "ui.inspBody.appendChild(castBox(scene));" in self.body(self.JS, "drawInspector")
+        assert "ui.inspBody.appendChild(castBox(scene, keyword.input));" in self.body(
+            self.JS, "drawInspector")
         assert "`${scenePath(scene.index)}/cast`" in self.body(self.CAST_JS, "castSetScene")
 
     def test_its_jobs_in_the_queue_are_not_called_deleted_scenes(self):

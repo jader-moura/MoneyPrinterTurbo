@@ -77,6 +77,10 @@ CAST = "cast"
 # The language model reading the scenes to find the cast (``cast.find``). On
 # the card too, as Ollama, the way writing a prompt is.
 CAST_FIND = "cast_find"
+# The language model reading the scenes against the cast there is
+# (``cast.check``): which members a picture shows that its prompt does not
+# name. On the card for the same reason.
+CAST_CHECK = "cast_check"
 
 
 class _Job:
@@ -542,6 +546,33 @@ def enqueue_cast_find(task_id: str) -> dict:
     return job.payload(position)
 
 
+def enqueue_cast_check(task_id: str) -> dict:
+    """Queue the language model checking this video's scenes against its cast."""
+    from app.services import scene_video
+
+    scene_video.refuse_while_running()
+    if not cast.members(task_id):
+        raise SceneError("this video has no cast yet")
+    if not scene_manifest.load(task_id)["scenes"]:
+        raise SceneError("this video has no scenes yet")
+    job = _Job(
+        task_id=task_id, index=-1, keyword="", image_style=None, anchor="",
+        kind=CAST_CHECK,
+    )
+    with _LOCK:
+        if _waiting_or_running(task_id, CAST_CHECK):
+            raise SceneError("the scenes of this video are already being checked")
+        if _waiting_or_running(task_id, CAST_FIND):
+            raise SceneError("wait for the cast to be found: the check reads it")
+        _QUEUE.append(job)
+        position = len(_QUEUE)
+        _ensure_worker()
+        _READY.notify()
+    logger.info(f"queued checking the scenes of {task_id} against its cast "
+                f"(position {position})")
+    return job.payload(position)
+
+
 def enqueue_pending(task_id: str, image_model: str | None = None) -> dict:
     """把还没出图的那几段一次全排进队列——用户在提示词那一屏点的"开画"。
 
@@ -868,7 +899,7 @@ def _run(job: _Job) -> None:
     if job.kind == NARRATION:
         _run_narration(job)
         return
-    if job.kind in (CAST, CAST_FIND):
+    if job.kind in (CAST, CAST_FIND, CAST_CHECK):
         _run_cast(job)
         return
     _run_material(job)
@@ -885,6 +916,13 @@ def _run_cast(job: _Job) -> None:
             job.prompt = (
                 f"{len(names)} found: {', '.join(names)}" if names
                 else "nobody and nothing comes back in several scenes"
+            )
+        elif job.kind == CAST_CHECK:
+            found = cast.check(job.task_id)["proposals"]
+            scenes = len({one["scene"] for one in found})
+            job.prompt = (
+                f"{len(found)} to look at, in {scenes} scene{'' if scenes == 1 else 's'}"
+                if found else "every scene names the cast its picture shows"
             )
         else:
             member = cast.draw(job.task_id, job.anchor, job.direction)
