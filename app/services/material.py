@@ -1491,6 +1491,7 @@ def configured_image_model() -> str:
 IMAGE_MODEL_LABELS = {
     "qwen-image-edit-2511": "Qwen-Image-Edit 2511",
     "zimage-turbo": "Z-Image Turbo",
+    "flux3-klein": "FLUX 3 Klein",
     "google:gemini-nano-banana-2.1": "Google Nano Banana 2.1 (paid)",
     "google:gemini-3-pro-image": "Google Nano Banana Pro (paid)",
     "google:gemini-3.1-flash-image": "Google Nano Banana 2 (paid)",
@@ -1527,7 +1528,10 @@ def image_models(timeout: float = 2.0) -> list[str]:
     """The models the editor offers: config.toml's first, then what the
     image server's ``/health`` lists (``models`` and ``alsoDraws``), then
     Google's (``google_image_models``) when there is a Gemini API key."""
+    from app.services import flux3_image
+
     local = _local_image_models(timeout)
+    local += [one for one in flux3_image.models() if one not in local]
     return local + [one for one in google_image_models() if one not in local]
 
 
@@ -2087,6 +2091,12 @@ def _request_openai_image(endpoint: str, payload: dict) -> tuple[bytes | None, s
     """
     if is_google_model(payload.get("model")):
         return _request_google_image(payload)
+    from app.services import flux3_image
+
+    if flux3_image.is_flux3_model(payload.get("model")):
+        return flux3_image.request(payload)
+    # The two local servers do not fit in memory together.
+    flux3_image.release()
     api_keys = config.app.get("openai_image_api_keys")
     if isinstance(api_keys, (list, tuple)):
         configured_keys = [k for k in api_keys if str(k or "").strip()]

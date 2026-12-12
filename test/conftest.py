@@ -122,3 +122,15 @@ def keep_the_real_config_intact(tmp_path_factory):
             f"left as it is now (the app may have saved it).\n"
             f"   The copy from before the run is at {keep}",
         )
+
+
+@pytest.fixture(autouse=True)
+def leave_the_flux3_server_alone(monkeypatch):
+    """No test talks to the FLUX 3 server on this machine: every picture drawn
+    by another model would ask it to drop its model first. Tests see FLUX 3
+    as not set up unless they set an address themselves."""
+    try:
+        from app.services import flux3_image
+    except Exception:  # pragma: no cover - 模块本身坏了时不挡着测试
+        return
+    monkeypatch.setattr(flux3_image, "base_url", lambda: "")

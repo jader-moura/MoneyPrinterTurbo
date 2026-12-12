@@ -251,6 +251,7 @@ ours() {
   # is to be sure before stopping anything.
   case "$(command_of "$1")" in
     *local_services/genserver/server.py*|*local_services\\genserver\\server.py*) return 0 ;;
+    *local_services/flux3/server.py*|*local_services\\flux3\\server.py*) return 0 ;;
     *webui/Main.py*|*webui\\Main.py*) return 0 ;;
     *"$CURRENT_DIR"*main.py*) return 0 ;;
     *) return 1 ;;
@@ -465,6 +466,37 @@ else
       tail -n 15 "$GEN_LOG" 2>/dev/null | sed "s/^/       ${DIM}/;s/$/${OFF}/"
       detail "full log: $GEN_LOG"
       FAILED=1
+    fi
+  fi
+fi
+
+# FLUX 3 Klein has a small server of its own (it needs a newer Python than the
+# genserver's). Optional: started only where its environment was set up. It
+# holds no model until a picture asks for it, and gives it back on /unload.
+FLUX3_URL="${FLUX3_URL:-http://127.0.0.1:8731}"
+FLUX3_LOG="${FLUX3_LOG:-$CURRENT_DIR/storage/logs/flux3.log}"
+FLUX3_PYTHON=''
+for candidate in local_services/flux3/.venv/Scripts/python.exe local_services/flux3/.venv/bin/python; do
+  if [ -x "$candidate" ]; then FLUX3_PYTHON="$candidate"; break; fi
+done
+if [ -n "$FLUX3_PYTHON" ]; then
+  if http_ok "$FLUX3_URL/health"; then
+    ok "flux3         $FLUX3_URL (already running)"
+  elif port_owned 8731; then
+    warn "something owns 127.0.0.1:8731 but is not the FLUX 3 server; FLUX 3 Klein will not draw"
+  elif [ "$CHECK_ONLY" -eq 1 ]; then
+    warn "flux3 is not running (FLUX 3 Klein will not draw until it is)"
+  else
+    mkdir -p storage/logs
+    printf '\n===== started %s =====\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$FLUX3_LOG"
+    "$FLUX3_PYTHON" local_services/flux3/server.py >> "$FLUX3_LOG" 2>&1 &
+    FLUX3_PID=$!
+    STARTED_PIDS="$STARTED_PIDS $FLUX3_PID"
+    if wait_for "$FLUX3_URL/health" 30; then
+      ok "flux3         $FLUX3_URL"
+    else
+      stop_pid "$FLUX3_PID"
+      warn "the FLUX 3 server did not come up; FLUX 3 Klein will not draw (log: $FLUX3_LOG)"
     fi
   fi
 fi

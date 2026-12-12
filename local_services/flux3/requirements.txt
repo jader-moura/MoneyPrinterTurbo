@@ -1,0 +1,17 @@
+# FLUX 3 Image Klein. Python 3.11 or newer.
+#
+# torch and torchvision are NOT listed: the wheel depends on the card. Install
+# them first, from PyTorch's own index (cu128 for RTX 50 series):
+#
+#   uv pip install --python local_services/flux3/.venv/Scripts/python.exe \
+#       "torch==2.11.0+cu128" "torchvision==0.26.0+cu128" \
+#       --index-url https://download.pytorch.org/whl/cu128
+#
+# FLUX 3 is not in a released diffusers yet (0.41.0 has none of it), so
+# diffusers comes from its repository.
+diffusers @ git+https://github.com/huggingface/diffusers.git
+transformers>=5.20
+accelerate
+safetensors
+pillow
+huggingface_hub

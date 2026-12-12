@@ -497,7 +497,14 @@ def draw(chat_id: str, message_id: str, result_id: str) -> None:
                     error=f"{type(exc).__name__}: {exc}",
                     seconds=round(time.time() - started, 1))
             return
+        # FLUX 3 is sent a full scene caption written from the prompt; the
+        # card shows it, since it is what decided the picture.
+        from app.services import flux3_image
+
+        written = (flux3_image.last_caption()
+                   if flux3_image.is_flux3_model(result["model"]) else "")
         _update(chat_id, result_id, status=DONE, picture=name, width=width,
-                height=height, seconds=round(time.time() - started, 1))
+                height=height, seconds=round(time.time() - started, 1),
+                caption=written)
     finally:
         _PENDING.discard(result_id)

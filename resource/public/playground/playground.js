@@ -352,6 +352,10 @@ function resultCard(chat, message, result) {
   const sent = make("details");
   sent.appendChild(make("summary", "", "What was sent"));
   sent.appendChild(make("p", "", result.sent || ""));
+  if (result.caption) {
+    sent.appendChild(make("p", "label", "Written out for the model as:"));
+    sent.appendChild(make("p", "", result.caption));
+  }
   card.appendChild(sent);
   return card;
 }

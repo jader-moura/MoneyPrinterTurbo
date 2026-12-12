@@ -233,6 +233,11 @@ metaso_minimax_run_timeout = 1800
 # and the measured speed and VRAM. docs/local-image-server/README.md is a
 # second, lighter local option running SDXL Lightning.
 openai_image_base_url = "http://127.0.0.1:8730/v1"
+# FLUX 3 Image Klein has a server of its own (local_services/flux3/server.py,
+# Python 3.11+, about 20 GB of weights behind a licence to accept on Hugging
+# Face). Set its address to offer "FLUX 3 Klein" among the models; the app's
+# language model then writes each prompt out as the full caption it expects.
+# flux3_image_base_url = "http://127.0.0.1:8731/v1"
 # Optional for local gateways that need no auth. Leave empty to send requests
 # without an Authorization header; provide one or more keys for cloud relays.
 # genserver needs none.
